@@ -1,0 +1,174 @@
+module Test.Connection exposing (main, tests)
+
+import Basics exposing (..)
+import Expect
+import Json.Decode
+import Test exposing (..)
+import WebSocket.CloseCode exposing (CloseCode(..))
+import WebSocket.Connection as Connection exposing (MessageEvent(..), ReconnectPolicy(..))
+
+
+main : Test
+main =
+    tests
+
+
+tests : Test
+tests =
+    describe "Connection"
+        [ backoffTests
+        , heartbeatTests
+        , reconnectTests
+        , messageTests
+        , decodeTests
+        , maxAttemptsTests
+        ]
+
+
+backoffTests : Test
+backoffTests =
+    describe "nextDelay"
+        [ test "attempt 0" <|
+            \() -> Connection.nextDelay Connection.defaultBackoff 0 |> Expect.equal 1000
+        , test "attempt 1" <|
+            \() -> Connection.nextDelay Connection.defaultBackoff 1 |> Expect.equal 2000
+        , test "attempt 2" <|
+            \() -> Connection.nextDelay Connection.defaultBackoff 2 |> Expect.equal 4000
+        , test "attempt 3" <|
+            \() -> Connection.nextDelay Connection.defaultBackoff 3 |> Expect.equal 8000
+        , test "caps at max" <|
+            \() -> Connection.nextDelay Connection.defaultBackoff 5 |> Expect.equal 30000
+        , test "stays at max" <|
+            \() -> Connection.nextDelay Connection.defaultBackoff 10 |> Expect.equal 30000
+        , test "defaultBackoff initialDelay" <|
+            \() -> Connection.defaultBackoff.initialDelay |> Expect.equal 1000
+        , test "defaultBackoff maxDelay" <|
+            \() -> Connection.defaultBackoff.maxDelay |> Expect.equal 30000
+        , test "defaultBackoff multiplier" <|
+            \() -> Connection.defaultBackoff.multiplier |> Expect.equal 2.0
+        , test "defaultBackoff maxAttempts" <|
+            \() -> Connection.defaultBackoff.maxAttempts |> Expect.equal Nothing
+        ]
+
+
+heartbeatTests : Test
+heartbeatTests =
+    describe "defaultHeartbeat"
+        [ test "interval" <|
+            \() -> Connection.defaultHeartbeat.interval |> Expect.equal 30000
+        , test "message" <|
+            \() -> Connection.defaultHeartbeat.message |> Expect.equal "ping"
+        , test "expectPong" <|
+            \() -> Connection.defaultHeartbeat.expectPong |> Expect.equal False
+        , test "pongTimeout" <|
+            \() -> Connection.defaultHeartbeat.pongTimeout |> Expect.equal 5000
+        ]
+
+
+reconnectTests : Test
+reconnectTests =
+    describe "shouldReconnect"
+        [ test "NoReconnect" <|
+            \() ->
+                Connection.shouldReconnect NoReconnect AbnormalClosure 0
+                    |> Expect.equal False
+        , test "allows recoverable" <|
+            \() ->
+                Connection.shouldReconnect (ReconnectWithBackoff Connection.defaultBackoff) AbnormalClosure 0
+                    |> Expect.equal True
+        , test "rejects non-recoverable" <|
+            \() ->
+                Connection.shouldReconnect (ReconnectWithBackoff Connection.defaultBackoff) ProtocolError 0
+                    |> Expect.equal False
+        , test "rejects NormalClosure" <|
+            \() ->
+                Connection.shouldReconnect (ReconnectWithBackoff Connection.defaultBackoff) NormalClosure 0
+                    |> Expect.equal False
+        , test "unlimited" <|
+            \() ->
+                Connection.shouldReconnect (ReconnectWithBackoff Connection.defaultBackoff) InternalError 100
+                    |> Expect.equal True
+        ]
+
+
+messageTests : Test
+messageTests =
+    describe "MessageEvent"
+        [ test "TextMessage holds text" <|
+            \() ->
+                case Connection.TextMessage "hello" of
+                    Connection.TextMessage t ->
+                        Expect.equal "hello" t
+
+                    Connection.BinaryMessage ->
+                        Expect.fail "Expected TextMessage"
+        , test "BinaryMessage" <|
+            \() ->
+                let
+                    isBinary msg =
+                        case msg of
+                            Connection.BinaryMessage ->
+                                True
+
+                            Connection.TextMessage _ ->
+                                False
+                in
+                isBinary Connection.BinaryMessage
+                    |> Expect.equal True
+        ]
+
+
+decodeTests : Test
+decodeTests =
+    describe "decodeTextMessage"
+        [ test "valid JSON int" <|
+            \() ->
+                Connection.decodeTextMessage Json.Decode.int (Connection.TextMessage "42")
+                    |> Expect.equal (Ok 42)
+        , test "invalid JSON" <|
+            \() ->
+                case Connection.decodeTextMessage Json.Decode.int (Connection.TextMessage "abc") of
+                    Err _ ->
+                        Expect.pass
+
+                    Ok _ ->
+                        Expect.fail "Expected Err"
+        , test "binary message error" <|
+            \() ->
+                case Connection.decodeTextMessage Json.Decode.string Connection.BinaryMessage of
+                    Err _ ->
+                        Expect.pass
+
+                    Ok _ ->
+                        Expect.fail "Expected Err"
+        ]
+
+
+maxAttemptsTests : Test
+maxAttemptsTests =
+    describe "maxAttempts"
+        [ test "exceeded" <|
+            \() ->
+                let
+                    backoff =
+                        { initialDelay = 1000
+                        , maxDelay = 30000
+                        , multiplier = 2.0
+                        , maxAttempts = Just 3
+                        }
+                in
+                Connection.shouldReconnect (ReconnectWithBackoff backoff) AbnormalClosure 3
+                    |> Expect.equal False
+        , test "under" <|
+            \() ->
+                let
+                    backoff =
+                        { initialDelay = 1000
+                        , maxDelay = 30000
+                        , multiplier = 2.0
+                        , maxAttempts = Just 3
+                        }
+                in
+                Connection.shouldReconnect (ReconnectWithBackoff backoff) AbnormalClosure 2
+                    |> Expect.equal True
+        ]

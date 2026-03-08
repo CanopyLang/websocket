@@ -1,0 +1,284 @@
+module WebSocket.CloseCode exposing
+    ( CloseCode(..)
+    , fromInt
+    , toInt
+    , isError
+    , isRecoverable
+    , toString
+    )
+
+
+{-| RFC 6455 WebSocket close codes as a proper algebraic type.
+
+Using an ADT rather than raw integers prevents invalid codes and makes
+pattern matching exhaustive.
+
+
+# Types
+
+@docs CloseCode
+
+
+# Conversion
+
+@docs fromInt, toInt, toString
+
+
+# Classification
+
+@docs isError, isRecoverable
+
+-}
+
+
+
+-- TYPES
+
+
+{-| RFC 6455 WebSocket close codes.
+
+Each variant corresponds to a specific status code defined by the protocol,
+except `Custom` which covers application-defined codes in the 3000-4999 range.
+-}
+type CloseCode
+    = NormalClosure
+    | GoingAway
+    | ProtocolError
+    | UnsupportedData
+    | NoStatusReceived
+    | AbnormalClosure
+    | InvalidPayload
+    | PolicyViolation
+    | MessageTooBig
+    | MissingExtension
+    | InternalError
+    | ServiceRestart
+    | TryAgainLater
+    | BadGateway
+    | TlsHandshakeFailed
+    | Custom Int
+
+
+
+-- CONVERSION
+
+
+{-| Convert a raw integer close code to the ADT.
+
+Known RFC 6455 codes (1000-1015) are mapped to their named variants.
+Codes in the 3000-4999 range become `Custom`. All other codes default
+to `AbnormalClosure` since they are either reserved or invalid.
+-}
+fromInt : Int -> CloseCode
+fromInt code =
+    case code of
+        1000 ->
+            NormalClosure
+
+        1001 ->
+            GoingAway
+
+        1002 ->
+            ProtocolError
+
+        1003 ->
+            UnsupportedData
+
+        1005 ->
+            NoStatusReceived
+
+        1006 ->
+            AbnormalClosure
+
+        1007 ->
+            InvalidPayload
+
+        1008 ->
+            PolicyViolation
+
+        1009 ->
+            MessageTooBig
+
+        1010 ->
+            MissingExtension
+
+        1011 ->
+            InternalError
+
+        1012 ->
+            ServiceRestart
+
+        1013 ->
+            TryAgainLater
+
+        1014 ->
+            BadGateway
+
+        1015 ->
+            TlsHandshakeFailed
+
+        _ ->
+            if code >= 3000 && code <= 4999 then
+                Custom code
+
+            else
+                AbnormalClosure
+
+
+{-| Convert the ADT back to an integer close code.
+-}
+toInt : CloseCode -> Int
+toInt code =
+    case code of
+        NormalClosure ->
+            1000
+
+        GoingAway ->
+            1001
+
+        ProtocolError ->
+            1002
+
+        UnsupportedData ->
+            1003
+
+        NoStatusReceived ->
+            1005
+
+        AbnormalClosure ->
+            1006
+
+        InvalidPayload ->
+            1007
+
+        PolicyViolation ->
+            1008
+
+        MessageTooBig ->
+            1009
+
+        MissingExtension ->
+            1010
+
+        InternalError ->
+            1011
+
+        ServiceRestart ->
+            1012
+
+        TryAgainLater ->
+            1013
+
+        BadGateway ->
+            1014
+
+        TlsHandshakeFailed ->
+            1015
+
+        Custom n ->
+            n
+
+
+{-| Whether this close code indicates an error condition.
+
+NormalClosure and GoingAway are not errors. All other codes indicate
+something went wrong.
+-}
+isError : CloseCode -> Bool
+isError code =
+    case code of
+        NormalClosure ->
+            False
+
+        GoingAway ->
+            False
+
+        _ ->
+            True
+
+
+{-| Whether the client should attempt to reconnect after this close code.
+
+Returns True for transient failures where the server may come back:
+AbnormalClosure, InternalError, ServiceRestart, TryAgainLater, BadGateway.
+
+Returns False for permanent failures that indicate a client/protocol problem:
+ProtocolError, UnsupportedData, PolicyViolation, InvalidPayload, etc.
+-}
+isRecoverable : CloseCode -> Bool
+isRecoverable code =
+    case code of
+        AbnormalClosure ->
+            True
+
+        InternalError ->
+            True
+
+        ServiceRestart ->
+            True
+
+        TryAgainLater ->
+            True
+
+        BadGateway ->
+            True
+
+        Custom _ ->
+            True
+
+        _ ->
+            False
+
+
+{-| Human-readable description of a close code.
+-}
+toString : CloseCode -> String
+toString code =
+    case code of
+        NormalClosure ->
+            "Normal Closure (1000)"
+
+        GoingAway ->
+            "Going Away (1001)"
+
+        ProtocolError ->
+            "Protocol Error (1002)"
+
+        UnsupportedData ->
+            "Unsupported Data (1003)"
+
+        NoStatusReceived ->
+            "No Status Received (1005)"
+
+        AbnormalClosure ->
+            "Abnormal Closure (1006)"
+
+        InvalidPayload ->
+            "Invalid Payload (1007)"
+
+        PolicyViolation ->
+            "Policy Violation (1008)"
+
+        MessageTooBig ->
+            "Message Too Big (1009)"
+
+        MissingExtension ->
+            "Missing Extension (1010)"
+
+        InternalError ->
+            "Internal Error (1011)"
+
+        ServiceRestart ->
+            "Service Restart (1012)"
+
+        TryAgainLater ->
+            "Try Again Later (1013)"
+
+        BadGateway ->
+            "Bad Gateway (1014)"
+
+        TlsHandshakeFailed ->
+            "TLS Handshake Failed (1015)"
+
+        Custom n ->
+            "Custom (" ++ String.fromInt n ++ ")"

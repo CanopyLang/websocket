@@ -1,0 +1,68 @@
+module Test.Status exposing (main, tests)
+
+import Basics exposing (..)
+import Expect
+import Test exposing (..)
+import WebSocket.CloseCode exposing (CloseCode(..))
+import WebSocket.Status as Status exposing (Status(..))
+
+
+main : Test
+main =
+    tests
+
+
+tests : Test
+tests =
+    describe "Status"
+        [ toStringTests
+        , queryTests
+        ]
+
+
+toStringTests : Test
+toStringTests =
+    describe "toString"
+        [ test "Connecting" <|
+            \() -> Status.toString Connecting |> Expect.equal "Connecting"
+        , test "Connected empty" <|
+            \() -> Status.toString (Connected "") |> Expect.equal "Connected"
+        , test "Connected proto" <|
+            \() -> Status.toString (Connected "graphql-ws") |> Expect.equal "Connected (protocol: graphql-ws)"
+        , test "Disconnecting" <|
+            \() -> Status.toString Disconnecting |> Expect.equal "Disconnecting"
+        , test "Disconnected no reason" <|
+            \() -> Status.toString (Disconnected NormalClosure "") |> Expect.equal "Disconnected: Normal Closure (1000)"
+        , test "Disconnected with reason" <|
+            \() -> Status.toString (Disconnected GoingAway "shutdown") |> Expect.equal "Disconnected: Going Away (1001) - shutdown"
+        , test "Reconnecting" <|
+            \() -> Status.toString (Reconnecting 3 4000) |> Expect.equal "Reconnecting (attempt 3, next retry in 4000ms)"
+        , test "ReconnectFailed" <|
+            \() -> Status.toString ReconnectFailed |> Expect.equal "Reconnect Failed"
+        ]
+
+
+queryTests : Test
+queryTests =
+    describe "queries"
+        [ test "isConnected Connected" <|
+            \() -> Status.isConnected (Connected "") |> Expect.equal True
+        , test "isConnected Connecting" <|
+            \() -> Status.isConnected Connecting |> Expect.equal False
+        , test "isConnected Disconnected" <|
+            \() -> Status.isConnected (Disconnected NormalClosure "") |> Expect.equal False
+        , test "isConnecting Connecting" <|
+            \() -> Status.isConnecting Connecting |> Expect.equal True
+        , test "isConnecting Reconnecting" <|
+            \() -> Status.isConnecting (Reconnecting 2 2000) |> Expect.equal True
+        , test "isConnecting Connected" <|
+            \() -> Status.isConnecting (Connected "") |> Expect.equal False
+        , test "isTerminal Failed" <|
+            \() -> Status.isTerminal ReconnectFailed |> Expect.equal True
+        , test "isTerminal Normal" <|
+            \() -> Status.isTerminal (Disconnected NormalClosure "") |> Expect.equal True
+        , test "isTerminal Abnormal" <|
+            \() -> Status.isTerminal (Disconnected AbnormalClosure "") |> Expect.equal False
+        , test "isTerminal Connected" <|
+            \() -> Status.isTerminal (Connected "") |> Expect.equal False
+        ]

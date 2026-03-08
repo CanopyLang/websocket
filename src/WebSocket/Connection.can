@@ -1,0 +1,196 @@
+module WebSocket.Connection exposing
+    ( Config
+    , MessageEvent(..)
+    , ReconnectPolicy(..)
+    , BackoffConfig
+    , Heartbeat
+    , defaultBackoff
+    , defaultHeartbeat
+    , nextDelay
+    , shouldReconnect
+    , decodeTextMessage
+    )
+
+
+{-| Configuration for WebSocket connections.
+
+Provides types for connection configuration, reconnection policies,
+and heartbeat (keep-alive) settings.
+
+
+# Configuration
+
+@docs Config, ReconnectPolicy, BackoffConfig, Heartbeat
+
+
+# Defaults
+
+@docs defaultBackoff, defaultHeartbeat
+
+
+# Helpers
+
+@docs nextDelay, shouldReconnect
+
+-}
+
+
+import Json.Decode
+import WebSocket.CloseCode as CloseCode exposing (CloseCode)
+import WebSocket.Status exposing (Status)
+
+
+
+-- TYPES
+
+
+{-| Configuration for a WebSocket connection.
+
+The `url` field is also used as the connection identifier.
+-}
+type alias Config msg =
+    { url : String
+    , protocols : List String
+    , reconnect : ReconnectPolicy
+    , heartbeat : Maybe Heartbeat
+    , onStatus : Status -> msg
+    , onMessage : MessageEvent -> msg
+    }
+
+
+{-| An incoming WebSocket message.
+-}
+type MessageEvent
+    = TextMessage String
+    | BinaryMessage
+
+
+{-| Reconnection policy after unexpected disconnection.
+-}
+type ReconnectPolicy
+    = NoReconnect
+    | ReconnectWithBackoff BackoffConfig
+
+
+{-| Exponential backoff configuration for reconnection.
+
+- `initialDelay` - Milliseconds before first reconnection attempt
+- `maxDelay` - Maximum delay in milliseconds (backoff caps here)
+- `multiplier` - Factor applied to delay after each failed attempt
+- `maxAttempts` - Maximum attempts before giving up. Nothing means unlimited
+-}
+type alias BackoffConfig =
+    { initialDelay : Float
+    , maxDelay : Float
+    , multiplier : Float
+    , maxAttempts : Maybe Int
+    }
+
+
+{-| Heartbeat (keep-alive) configuration.
+
+Sends a ping message at regular intervals to detect dead connections
+and prevent proxies/load balancers from closing idle connections.
+-}
+type alias Heartbeat =
+    { interval : Float
+    , message : String
+    , expectPong : Bool
+    , pongTimeout : Float
+    }
+
+
+
+-- DEFAULTS
+
+
+{-| Default backoff configuration with sensible production values.
+
+    { initialDelay = 1000
+    , maxDelay = 30000
+    , multiplier = 2.0
+    , maxAttempts = Nothing
+    }
+-}
+defaultBackoff : BackoffConfig
+defaultBackoff =
+    { initialDelay = 1000
+    , maxDelay = 30000
+    , multiplier = 2.0
+    , maxAttempts = Nothing
+    }
+
+
+{-| Default heartbeat configuration.
+
+    { interval = 30000
+    , message = "ping"
+    , expectPong = False
+    , pongTimeout = 5000
+    }
+-}
+defaultHeartbeat : Heartbeat
+defaultHeartbeat =
+    { interval = 30000
+    , message = "ping"
+    , expectPong = False
+    , pongTimeout = 5000
+    }
+
+
+
+-- HELPERS
+
+
+{-| Calculate the next reconnection delay based on the current attempt number.
+
+Uses exponential backoff: `min(maxDelay, initialDelay * multiplier ^ attempt)`.
+-}
+nextDelay : BackoffConfig -> Int -> Float
+nextDelay config attempt =
+    let
+        delay =
+            config.initialDelay * (config.multiplier ^ toFloat attempt)
+    in
+    min config.maxDelay delay
+
+
+{-| Whether reconnection should be attempted given the policy, close code,
+and number of attempts already made.
+-}
+shouldReconnect : ReconnectPolicy -> CloseCode -> Int -> Bool
+shouldReconnect policy code attempts =
+    case policy of
+        NoReconnect ->
+            False
+
+        ReconnectWithBackoff config ->
+            if not (CloseCode.isRecoverable code) then
+                False
+
+            else
+                case config.maxAttempts of
+                    Nothing ->
+                        True
+
+                    Just maxAttempts ->
+                        attempts < maxAttempts
+
+
+
+-- MESSAGE HELPERS
+
+
+{-| Decode a text message using a JSON decoder.
+
+Returns `Err` if the message is binary or if decoding fails.
+-}
+decodeTextMessage : Json.Decode.Decoder a -> MessageEvent -> Result String a
+decodeTextMessage decoder event =
+    case event of
+        TextMessage text ->
+            Json.Decode.decodeString decoder text
+                |> Result.mapError Json.Decode.errorToString
+
+        BinaryMessage ->
+            Err "Cannot decode binary message as JSON"

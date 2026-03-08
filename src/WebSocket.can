@@ -1,0 +1,646 @@
+effect module WebSocket where { command = MyCmd, subscription = MySub } exposing
+    ( listen
+    , sendText
+    , sendJson
+    , close
+    , MySub(..)
+    , MyCmd(..)
+    , subMap
+    , cmdMap
+    , toStatusMsg
+    , toMessageMsg
+    )
+
+
+{-| Managed WebSocket client with typed messages, automatic reconnection,
+and heartbeat support.
+
+Connection lifecycle is fully managed by an effect manager. Declare
+subscriptions and the runtime handles connecting, reconnecting, and cleanup.
+
+
+# Subscriptions
+
+@docs listen
+
+
+# Commands
+
+@docs sendText, sendJson, close
+
+
+# Messages
+
+@docs MessageEvent, decodeTextMessage
+
+-}
+
+
+foreign import javascript "external/websocket.js" as WebSocketFFI
+
+import Dict exposing (Dict)
+import Json.Decode
+import Json.Encode
+import Platform
+import Process
+import Task exposing (Task)
+import WebSocket.CloseCode as CloseCode exposing (CloseCode)
+import WebSocket.Connection as Connection exposing (Config, MessageEvent(..), ReconnectPolicy(..))
+import WebSocket.Status as Status exposing (Status)
+
+
+
+-- SUBSCRIPTIONS
+
+
+{-| Subscribe to messages and status changes from a WebSocket connection.
+
+If no connection to the given URL exists, one is created automatically.
+When all subscriptions to a URL are removed, the connection is closed.
+-}
+listen : Config msg -> Sub msg
+listen config =
+    subscription (Listen config.url config.protocols config.reconnect config.heartbeat config.onStatus config.onMessage)
+
+
+
+-- COMMANDS
+
+
+{-| Send a text message on a connection identified by URL.
+
+If the connection is not open, the message is silently dropped.
+-}
+sendText : String -> String -> Cmd msg
+sendText url message =
+    command (SendText url message)
+
+
+{-| Send a JSON-encoded value as a text message.
+-}
+sendJson : String -> Json.Encode.Value -> Cmd msg
+sendJson url value =
+    command (SendText url (Json.Encode.encode 0 value))
+
+
+{-| Explicitly close a connection with a close code and reason.
+
+The connection will not reconnect after an explicit close,
+regardless of the reconnect policy.
+-}
+close : String -> CloseCode -> String -> Cmd msg
+close url code reason =
+    command (Close url (CloseCode.toInt code) reason)
+
+
+
+-- EFFECT MANAGER INTERNALS
+
+
+type MySub msg
+    = Listen String (List String) ReconnectPolicy (Maybe Connection.Heartbeat) (Status -> msg) (MessageEvent -> msg)
+
+
+type MyCmd msg
+    = SendText String String
+    | Close String Int String
+
+
+subMap : (a -> b) -> MySub a -> MySub b
+subMap func (Listen url protocols reconnect heartbeat onStatus onMessage) =
+    Listen url protocols reconnect heartbeat (func << onStatus) (func << onMessage)
+
+
+cmdMap : (a -> b) -> MyCmd a -> MyCmd b
+cmdMap func cmd =
+    case cmd of
+        SendText url msg ->
+            SendText url msg
+
+        Close url code reason ->
+            Close url code reason
+
+
+
+-- STATE
+
+
+type alias State msg =
+    { connections : Dict String (ConnectionState msg)
+    }
+
+
+type alias ConnectionState msg =
+    { handle : Json.Decode.Value
+    , status : Status
+    , reconnectAttempts : Int
+    , reconnectPolicy : ReconnectPolicy
+    , heartbeatConfig : Maybe Connection.Heartbeat
+    , onStatus : Status -> msg
+    , onMessage : MessageEvent -> msg
+    , explicitClose : Bool
+    }
+
+
+type SelfMsg
+    = WsOpen String String
+    | WsMessage String MessageEvent
+    | WsClose String Int String
+    | Reconnect String
+
+
+
+-- INIT
+
+
+init : Task Never (State msg)
+init =
+    Task.succeed { connections = Dict.empty }
+
+
+
+-- ON EFFECTS
+
+
+onEffects : Platform.Router msg SelfMsg -> List (MyCmd msg) -> List (MySub msg) -> State msg -> Task Never (State msg)
+onEffects router cmds subs state =
+    let
+        activeSubs =
+            collectSubs subs
+
+        newState =
+            processSubscriptionChanges router activeSubs state
+    in
+    newState
+        |> Task.andThen (processCommands router cmds)
+
+
+collectSubs : List (MySub msg) -> Dict String (MySub msg)
+collectSubs subs =
+    List.foldl addSub Dict.empty subs
+
+
+addSub : MySub msg -> Dict String (MySub msg) -> Dict String (MySub msg)
+addSub sub dict =
+    case sub of
+        Listen url _ _ _ _ _ ->
+            Dict.insert url sub dict
+
+
+processSubscriptionChanges : Platform.Router msg SelfMsg -> Dict String (MySub msg) -> State msg -> Task Never (State msg)
+processSubscriptionChanges router activeSubs state =
+    let
+        currentUrls =
+            Dict.keys state.connections
+
+        activeUrls =
+            Dict.keys activeSubs
+
+        toClose =
+            List.filter (\url -> not (Dict.member url activeSubs)) currentUrls
+
+        toOpen =
+            List.filter (\url -> not (Dict.member url state.connections)) activeUrls
+
+        toUpdate =
+            List.filter (\url -> Dict.member url state.connections) activeUrls
+    in
+    closeConnections toClose state
+        |> Task.andThen (openNewConnections router activeSubs toOpen)
+        |> Task.andThen (updateExistingSubs activeSubs toUpdate)
+
+
+closeConnections : List String -> State msg -> Task Never (State msg)
+closeConnections urls state =
+    case urls of
+        [] ->
+            Task.succeed state
+
+        url :: rest ->
+            closeOne url state
+                |> Task.andThen (closeConnections rest)
+
+
+closeOne : String -> State msg -> Task Never (State msg)
+closeOne url state =
+    case Dict.get url state.connections of
+        Nothing ->
+            Task.succeed state
+
+        Just conn ->
+            WebSocketFFI.destroy conn.handle
+                |> Task.andThen (\_ -> Task.succeed { state | connections = Dict.remove url state.connections })
+
+
+openNewConnections : Platform.Router msg SelfMsg -> Dict String (MySub msg) -> List String -> State msg -> Task Never (State msg)
+openNewConnections router activeSubs urls state =
+    case urls of
+        [] ->
+            Task.succeed state
+
+        url :: rest ->
+            case Dict.get url activeSubs of
+                Nothing ->
+                    openNewConnections router activeSubs rest state
+
+                Just (Listen _ protocols reconnect heartbeat onStatus onMessage) ->
+                    openConnection router url protocols reconnect heartbeat onStatus onMessage state
+                        |> Task.andThen (openNewConnections router activeSubs rest)
+
+
+openConnection : Platform.Router msg SelfMsg -> String -> List String -> ReconnectPolicy -> Maybe Connection.Heartbeat -> (Status -> msg) -> (MessageEvent -> msg) -> State msg -> Task Never (State msg)
+openConnection router url protocols reconnect heartbeat onStatus onMessage state =
+    let
+        sendSelf event =
+            Platform.sendToSelf router (decodeSelfEvent url event)
+    in
+    WebSocketFFI.connect url protocols sendSelf
+        |> Task.andThen (finishOpen url reconnect heartbeat onStatus onMessage state)
+
+
+finishOpen : String -> ReconnectPolicy -> Maybe Connection.Heartbeat -> (Status -> msg) -> (MessageEvent -> msg) -> State msg -> Json.Decode.Value -> Task Never (State msg)
+finishOpen url reconnect heartbeat onStatus onMessage state handle =
+    let
+        conn =
+            { handle = handle
+            , status = Status.Connecting
+            , reconnectAttempts = 0
+            , reconnectPolicy = reconnect
+            , heartbeatConfig = heartbeat
+            , onStatus = onStatus
+            , onMessage = onMessage
+            , explicitClose = False
+            }
+    in
+    Task.succeed { state | connections = Dict.insert url conn state.connections }
+
+
+decodeSelfEvent : String -> Json.Decode.Value -> SelfMsg
+decodeSelfEvent url eventValue =
+    case WebSocketFFI.decodeSelfMsg selfMsgDecoder eventValue of
+        Just (WsOpen _ protocol) ->
+            WsOpen url protocol
+
+        Just (WsMessage _ msgEvent) ->
+            WsMessage url msgEvent
+
+        Just (WsClose _ code reason) ->
+            WsClose url code reason
+
+        Just (Reconnect _) ->
+            Reconnect url
+
+        Nothing ->
+            WsClose url 1006 "decode error"
+
+
+selfMsgDecoder : Json.Decode.Decoder SelfMsg
+selfMsgDecoder =
+    Json.Decode.field "$" Json.Decode.string
+        |> Json.Decode.andThen decodeSelfMsgByType
+
+
+decodeSelfMsgByType : String -> Json.Decode.Decoder SelfMsg
+decodeSelfMsgByType msgType =
+    case msgType of
+        "Open" ->
+            Json.Decode.field "a" Json.Decode.string
+                |> Json.Decode.map (WsOpen "")
+
+        "Message" ->
+            decodeMessageEvent
+                |> Json.Decode.map (WsMessage "")
+
+        "Close" ->
+            Json.Decode.map2 (WsClose "")
+                (Json.Decode.field "a" Json.Decode.int)
+                (Json.Decode.field "b" Json.Decode.string)
+
+        _ ->
+            Json.Decode.fail ("Unknown self message type: " ++ msgType)
+
+
+decodeMessageEvent : Json.Decode.Decoder MessageEvent
+decodeMessageEvent =
+    Json.Decode.field "a" (
+        Json.Decode.field "$" Json.Decode.string
+            |> Json.Decode.andThen decodeMessageType
+    )
+
+
+decodeMessageType : String -> Json.Decode.Decoder MessageEvent
+decodeMessageType msgType =
+    case msgType of
+        "TextMessage" ->
+            Json.Decode.field "a" Json.Decode.string
+                |> Json.Decode.map TextMessage
+
+        "BinaryMessage" ->
+            Json.Decode.succeed BinaryMessage
+
+        _ ->
+            Json.Decode.fail ("Unknown message type: " ++ msgType)
+
+
+updateExistingSubs : Dict String (MySub msg) -> List String -> State msg -> Task Never (State msg)
+updateExistingSubs activeSubs urls state =
+    case urls of
+        [] ->
+            Task.succeed state
+
+        url :: rest ->
+            let
+                updatedState =
+                    case ( Dict.get url activeSubs, Dict.get url state.connections ) of
+                        ( Just (Listen _ _ reconnect heartbeat onStatus onMessage), Just conn ) ->
+                            { state
+                                | connections =
+                                    Dict.insert url
+                                        { conn
+                                            | reconnectPolicy = reconnect
+                                            , heartbeatConfig = heartbeat
+                                            , onStatus = onStatus
+                                            , onMessage = onMessage
+                                        }
+                                        state.connections
+                            }
+
+                        _ ->
+                            state
+            in
+            updateExistingSubs activeSubs rest updatedState
+
+
+
+-- COMMANDS
+
+
+processCommands : Platform.Router msg SelfMsg -> List (MyCmd msg) -> State msg -> Task Never (State msg)
+processCommands router cmds state =
+    case cmds of
+        [] ->
+            Task.succeed state
+
+        cmd :: rest ->
+            processOneCommand router cmd state
+                |> Task.andThen (processCommands router rest)
+
+
+processOneCommand : Platform.Router msg SelfMsg -> MyCmd msg -> State msg -> Task Never (State msg)
+processOneCommand router cmd state =
+    case cmd of
+        SendText url message ->
+            case Dict.get url state.connections of
+                Just conn ->
+                    WebSocketFFI.sendText conn.handle message
+                        |> Task.andThen (\_ -> Task.succeed state)
+
+                Nothing ->
+                    Task.succeed state
+
+        Close url code reason ->
+            case Dict.get url state.connections of
+                Just conn ->
+                    let
+                        updatedConn =
+                            { conn | explicitClose = True }
+
+                        updatedState =
+                            { state | connections = Dict.insert url updatedConn state.connections }
+                    in
+                    WebSocketFFI.closeConnection conn.handle code reason
+                        |> Task.andThen (\_ -> Task.succeed updatedState)
+
+                Nothing ->
+                    Task.succeed state
+
+
+
+-- SELF MSG
+
+
+onSelfMsg : Platform.Router msg SelfMsg -> SelfMsg -> State msg -> Task Never (State msg)
+onSelfMsg router selfMsg state =
+    case selfMsg of
+        WsOpen url protocol ->
+            handleOpen router url protocol state
+
+        WsMessage url msgEvent ->
+            handleMessage router url msgEvent state
+
+        WsClose url code reason ->
+            handleClose router url code reason state
+
+        Reconnect url ->
+            handleReconnect router url state
+
+
+handleOpen : Platform.Router msg SelfMsg -> String -> String -> State msg -> Task Never (State msg)
+handleOpen router url protocol state =
+    case Dict.get url state.connections of
+        Nothing ->
+            Task.succeed state
+
+        Just conn ->
+            let
+                newStatus =
+                    Status.Connected protocol
+
+                updatedConn =
+                    { conn | status = newStatus, reconnectAttempts = 0 }
+
+                updatedState =
+                    { state | connections = Dict.insert url updatedConn state.connections }
+
+                notifyCmd =
+                    Platform.sendToApp router (conn.onStatus newStatus)
+
+                heartbeatCmd =
+                    startHeartbeatIfNeeded conn
+            in
+            notifyCmd
+                |> Task.andThen (\_ -> heartbeatCmd)
+                |> Task.andThen (\_ -> Task.succeed updatedState)
+
+
+startHeartbeatIfNeeded : ConnectionState msg -> Task Never ()
+startHeartbeatIfNeeded conn =
+    case conn.heartbeatConfig of
+        Nothing ->
+            Task.succeed ()
+
+        Just hb ->
+            WebSocketFFI.startHeartbeat conn.handle hb.interval hb.message
+
+
+handleMessage : Platform.Router msg SelfMsg -> String -> MessageEvent -> State msg -> Task Never (State msg)
+handleMessage router url msgEvent state =
+    case Dict.get url state.connections of
+        Nothing ->
+            Task.succeed state
+
+        Just conn ->
+            Platform.sendToApp router (conn.onMessage msgEvent)
+                |> Task.andThen (\_ -> Task.succeed state)
+
+
+handleClose : Platform.Router msg SelfMsg -> String -> Int -> String -> State msg -> Task Never (State msg)
+handleClose router url rawCode reason state =
+    case Dict.get url state.connections of
+        Nothing ->
+            Task.succeed state
+
+        Just conn ->
+            let
+                closeCode =
+                    CloseCode.fromInt rawCode
+
+                newStatus =
+                    Status.Disconnected closeCode reason
+
+                shouldRetry =
+                    not conn.explicitClose
+                        && Connection.shouldReconnect conn.reconnectPolicy closeCode conn.reconnectAttempts
+            in
+            WebSocketFFI.stopHeartbeat conn.handle
+                |> Task.andThen (\_ -> Platform.sendToApp router (conn.onStatus newStatus))
+                |> Task.andThen (\_ ->
+                    if shouldRetry then
+                        scheduleReconnect router url conn state
+                    else
+                        handleTerminalClose url conn newStatus state router
+                )
+
+
+scheduleReconnect : Platform.Router msg SelfMsg -> String -> ConnectionState msg -> State msg -> Task Never (State msg)
+scheduleReconnect router url conn state =
+    case conn.reconnectPolicy of
+        NoReconnect ->
+            Task.succeed state
+
+        ReconnectWithBackoff config ->
+            let
+                attempt =
+                    conn.reconnectAttempts
+
+                delayMs =
+                    Connection.nextDelay config attempt
+
+                reconnectStatus =
+                    Status.Reconnecting (attempt + 1) delayMs
+
+                updatedConn =
+                    { conn
+                        | status = reconnectStatus
+                        , reconnectAttempts = attempt + 1
+                    }
+
+                updatedState =
+                    { state | connections = Dict.insert url updatedConn state.connections }
+
+                notifyTask =
+                    Platform.sendToApp router (conn.onStatus reconnectStatus)
+
+                reconnectTask =
+                    Platform.sendToSelf router (Reconnect url)
+
+                scheduleTask =
+                    WebSocketFFI.delay delayMs reconnectTask
+            in
+            notifyTask
+                |> Task.andThen (\_ -> scheduleTask)
+                |> Task.andThen (\_ -> Task.succeed updatedState)
+
+
+handleTerminalClose : String -> ConnectionState msg -> Status -> State msg -> Platform.Router msg SelfMsg -> Task Never (State msg)
+handleTerminalClose url conn newStatus state router =
+    let
+        hasExhaustedAttempts =
+            case conn.reconnectPolicy of
+                NoReconnect ->
+                    False
+
+                ReconnectWithBackoff config ->
+                    case config.maxAttempts of
+                        Nothing ->
+                            False
+
+                        Just max ->
+                            conn.reconnectAttempts >= max
+
+        finalStatus =
+            if hasExhaustedAttempts then
+                Status.ReconnectFailed
+
+            else
+                newStatus
+
+        updatedConn =
+            { conn | status = finalStatus }
+
+        updatedState =
+            { state | connections = Dict.insert url updatedConn state.connections }
+    in
+    (if hasExhaustedAttempts then
+        Platform.sendToApp router (conn.onStatus Status.ReconnectFailed)
+
+    else
+        Task.succeed ()
+    )
+        |> Task.andThen (\_ -> Task.succeed updatedState)
+
+
+handleReconnect : Platform.Router msg SelfMsg -> String -> State msg -> Task Never (State msg)
+handleReconnect router url state =
+    case Dict.get url state.connections of
+        Nothing ->
+            Task.succeed state
+
+        Just conn ->
+            if conn.explicitClose then
+                Task.succeed state
+
+            else
+                let
+                    sendSelf event =
+                        Platform.sendToSelf router (decodeSelfEvent url event)
+                in
+                WebSocketFFI.destroy conn.handle
+                    |> Task.andThen (\_ ->
+                        WebSocketFFI.connect url (protocolsFromPolicy conn.reconnectPolicy) sendSelf
+                    )
+                    |> Task.andThen (\newHandle ->
+                        let
+                            updatedConn =
+                                { conn
+                                    | handle = newHandle
+                                    , status = Status.Connecting
+                                }
+                        in
+                        Task.succeed { state | connections = Dict.insert url updatedConn state.connections }
+                    )
+
+
+protocolsFromPolicy : ReconnectPolicy -> List String
+protocolsFromPolicy _ =
+    []
+
+
+
+-- PUBLIC HELPERS
+
+
+{-| Convert a Status to a message using the onStatus callback.
+Exposed for testing.
+-}
+toStatusMsg : (Status -> msg) -> Status -> msg
+toStatusMsg onStatus status =
+    onStatus status
+
+
+{-| Convert a MessageEvent to a message using the onMessage callback.
+Exposed for testing.
+-}
+toMessageMsg : (Connection.MessageEvent -> msg) -> Connection.MessageEvent -> msg
+toMessageMsg onMessage event =
+    onMessage event

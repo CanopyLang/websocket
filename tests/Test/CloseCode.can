@@ -1,0 +1,149 @@
+module Test.CloseCode exposing (main, tests)
+
+import Basics exposing (..)
+import Expect
+import Test exposing (..)
+import WebSocket.CloseCode as CloseCode exposing (CloseCode(..))
+
+
+main : Test
+main =
+    tests
+
+
+tests : Test
+tests =
+    describe "CloseCode"
+        [ toIntTests
+        , fromIntTests
+        , classificationTests
+        , toStringTests
+        ]
+
+
+toIntTests : Test
+toIntTests =
+    describe "toInt"
+        [ test "NormalClosure" <|
+            \() -> CloseCode.toInt NormalClosure |> Expect.equal 1000
+        , test "GoingAway" <|
+            \() -> CloseCode.toInt GoingAway |> Expect.equal 1001
+        , test "ProtocolError" <|
+            \() -> CloseCode.toInt ProtocolError |> Expect.equal 1002
+        , test "UnsupportedData" <|
+            \() -> CloseCode.toInt UnsupportedData |> Expect.equal 1003
+        , test "NoStatusReceived" <|
+            \() -> CloseCode.toInt NoStatusReceived |> Expect.equal 1005
+        , test "AbnormalClosure" <|
+            \() -> CloseCode.toInt AbnormalClosure |> Expect.equal 1006
+        , test "InvalidPayload" <|
+            \() -> CloseCode.toInt InvalidPayload |> Expect.equal 1007
+        , test "PolicyViolation" <|
+            \() -> CloseCode.toInt PolicyViolation |> Expect.equal 1008
+        , test "MessageTooBig" <|
+            \() -> CloseCode.toInt MessageTooBig |> Expect.equal 1009
+        , test "MissingExtension" <|
+            \() -> CloseCode.toInt MissingExtension |> Expect.equal 1010
+        , test "InternalError" <|
+            \() -> CloseCode.toInt InternalError |> Expect.equal 1011
+        , test "ServiceRestart" <|
+            \() -> CloseCode.toInt ServiceRestart |> Expect.equal 1012
+        , test "TryAgainLater" <|
+            \() -> CloseCode.toInt TryAgainLater |> Expect.equal 1013
+        , test "BadGateway" <|
+            \() -> CloseCode.toInt BadGateway |> Expect.equal 1014
+        , test "TlsHandshakeFailed" <|
+            \() -> CloseCode.toInt TlsHandshakeFailed |> Expect.equal 1015
+        , test "Custom 4000" <|
+            \() -> CloseCode.toInt (Custom 4000) |> Expect.equal 4000
+        ]
+
+
+fromIntTests : Test
+fromIntTests =
+    describe "fromInt"
+        [ test "1000" <|
+            \() -> CloseCode.fromInt 1000 |> Expect.equal NormalClosure
+        , test "1001" <|
+            \() -> CloseCode.fromInt 1001 |> Expect.equal GoingAway
+        , test "1002" <|
+            \() -> CloseCode.fromInt 1002 |> Expect.equal ProtocolError
+        , test "1003" <|
+            \() -> CloseCode.fromInt 1003 |> Expect.equal UnsupportedData
+        , test "1005" <|
+            \() -> CloseCode.fromInt 1005 |> Expect.equal NoStatusReceived
+        , test "1006" <|
+            \() -> CloseCode.fromInt 1006 |> Expect.equal AbnormalClosure
+        , test "1007" <|
+            \() -> CloseCode.fromInt 1007 |> Expect.equal InvalidPayload
+        , test "1008" <|
+            \() -> CloseCode.fromInt 1008 |> Expect.equal PolicyViolation
+        , test "1009" <|
+            \() -> CloseCode.fromInt 1009 |> Expect.equal MessageTooBig
+        , test "1010" <|
+            \() -> CloseCode.fromInt 1010 |> Expect.equal MissingExtension
+        , test "1011" <|
+            \() -> CloseCode.fromInt 1011 |> Expect.equal InternalError
+        , test "1012" <|
+            \() -> CloseCode.fromInt 1012 |> Expect.equal ServiceRestart
+        , test "1013" <|
+            \() -> CloseCode.fromInt 1013 |> Expect.equal TryAgainLater
+        , test "1014" <|
+            \() -> CloseCode.fromInt 1014 |> Expect.equal BadGateway
+        , test "1015" <|
+            \() -> CloseCode.fromInt 1015 |> Expect.equal TlsHandshakeFailed
+        , test "3000 custom" <|
+            \() -> CloseCode.fromInt 3000 |> Expect.equal (Custom 3000)
+        , test "4999 custom" <|
+            \() -> CloseCode.fromInt 4999 |> Expect.equal (Custom 4999)
+        , test "0 invalid" <|
+            \() -> CloseCode.fromInt 0 |> Expect.equal AbnormalClosure
+        , test "9999 invalid" <|
+            \() -> CloseCode.fromInt 9999 |> Expect.equal AbnormalClosure
+        , test "roundtrip Normal" <|
+            \() -> CloseCode.fromInt (CloseCode.toInt NormalClosure) |> Expect.equal NormalClosure
+        , test "roundtrip Custom" <|
+            \() -> CloseCode.fromInt (CloseCode.toInt (Custom 3500)) |> Expect.equal (Custom 3500)
+        ]
+
+
+classificationTests : Test
+classificationTests =
+    describe "classification"
+        [ test "Normal not error" <|
+            \() -> CloseCode.isError NormalClosure |> Expect.equal False
+        , test "Protocol is error" <|
+            \() -> CloseCode.isError ProtocolError |> Expect.equal True
+        , test "Abnormal is error" <|
+            \() -> CloseCode.isError AbnormalClosure |> Expect.equal True
+        , test "Custom is error" <|
+            \() -> CloseCode.isError (Custom 4000) |> Expect.equal True
+        , test "Abnormal recoverable" <|
+            \() -> CloseCode.isRecoverable AbnormalClosure |> Expect.equal True
+        , test "Internal recoverable" <|
+            \() -> CloseCode.isRecoverable InternalError |> Expect.equal True
+        , test "Restart recoverable" <|
+            \() -> CloseCode.isRecoverable ServiceRestart |> Expect.equal True
+        , test "Custom recoverable" <|
+            \() -> CloseCode.isRecoverable (Custom 4000) |> Expect.equal True
+        , test "Normal not recoverable" <|
+            \() -> CloseCode.isRecoverable NormalClosure |> Expect.equal False
+        , test "Protocol not recoverable" <|
+            \() -> CloseCode.isRecoverable ProtocolError |> Expect.equal False
+        , test "Policy not recoverable" <|
+            \() -> CloseCode.isRecoverable PolicyViolation |> Expect.equal False
+        ]
+
+
+toStringTests : Test
+toStringTests =
+    describe "toString"
+        [ test "Normal" <|
+            \() -> CloseCode.toString NormalClosure |> Expect.equal "Normal Closure (1000)"
+        , test "GoingAway" <|
+            \() -> CloseCode.toString GoingAway |> Expect.equal "Going Away (1001)"
+        , test "Custom" <|
+            \() -> CloseCode.toString (Custom 4000) |> Expect.equal "Custom (4000)"
+        , test "TLS" <|
+            \() -> CloseCode.toString TlsHandshakeFailed |> Expect.equal "TLS Handshake Failed (1015)"
+        ]

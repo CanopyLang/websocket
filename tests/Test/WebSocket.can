@@ -1,0 +1,79 @@
+module Test.WebSocket exposing (main, tests)
+
+import Basics exposing (..)
+import Expect
+import Test exposing (..)
+import WebSocket
+import WebSocket.Connection as Connection exposing (MessageEvent(..))
+import WebSocket.Status as Status exposing (Status(..))
+
+
+main : Test
+main =
+    tests
+
+
+tests : Test
+tests =
+    describe "WebSocket effect"
+        [ cmdMapTests
+        , helperTests
+        ]
+
+
+cmdMapTests : Test
+cmdMapTests =
+    describe "cmdMap"
+        [ test "preserves SendText" <|
+            \() ->
+                case WebSocket.cmdMap String.toUpper (WebSocket.SendText "ws://t" "hi") of
+                    WebSocket.SendText url msg ->
+                        Expect.equal ( "ws://t", "hi" ) ( url, msg )
+
+                    WebSocket.Close _ _ _ ->
+                        Expect.fail "Expected SendText"
+        , test "preserves Close" <|
+            \() ->
+                case WebSocket.cmdMap String.toUpper (WebSocket.Close "ws://t" 1000 "bye") of
+                    WebSocket.Close url code reason ->
+                        Expect.equal ( "ws://t", 1000, "bye" ) ( url, code, reason )
+
+                    WebSocket.SendText _ _ ->
+                        Expect.fail "Expected Close"
+        ]
+
+
+helperTests : Test
+helperTests =
+    describe "helpers"
+        [ test "toStatusMsg" <|
+            \() ->
+                WebSocket.toStatusMsg Status.toString Connecting
+                    |> Expect.equal "Connecting"
+        , test "toMessageMsg TextMessage" <|
+            \() ->
+                let
+                    handler evt =
+                        case evt of
+                            Connection.TextMessage t ->
+                                t
+
+                            Connection.BinaryMessage ->
+                                "bin"
+                in
+                WebSocket.toMessageMsg handler (Connection.TextMessage "hi")
+                    |> Expect.equal "hi"
+        , test "toMessageMsg BinaryMessage" <|
+            \() ->
+                let
+                    handler evt =
+                        case evt of
+                            Connection.TextMessage _ ->
+                                "txt"
+
+                            Connection.BinaryMessage ->
+                                "bin"
+                in
+                WebSocket.toMessageMsg handler Connection.BinaryMessage
+                    |> Expect.equal "bin"
+        ]
