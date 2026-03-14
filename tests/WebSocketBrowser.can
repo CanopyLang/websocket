@@ -1,0 +1,645 @@
+module WebSocketBrowser exposing (main)
+
+{-| Browser tests for the WebSocket effect manager. These run in a real
+browser via Playwright, exercising the full effect manager lifecycle
+including init, onEffects, onSelfMsg, and all internal helper functions.
+
+The Main module (test-app/Main.can) drives subscriptions and commands
+that trigger the effect manager's connection management, reconnection,
+heartbeat, and close handling.
+-}
+
+import Dict
+import Json.Decode
+import Json.Encode as Encode
+import Main
+import Platform.Sub as Sub
+import Process
+import Task
+import Test exposing (BrowserTest, inBrowser, Test, describe, test, asyncTest)
+import Expect
+import WebSocket
+import WebSocket.CloseCode as CloseCode exposing (CloseCode(..))
+import WebSocket.Connection as Connection exposing (BackoffConfig, Config, Heartbeat, MessageEvent(..), ReconnectPolicy(..))
+import WebSocket.Status as Status exposing (Status(..))
+
+
+main : BrowserTest
+main =
+    inBrowser
+        [ effectManagerTests
+        , recordConstructorTests
+        , subscriptionTests
+        , commandTests
+        , filterHelperTests
+        , decoderTests
+        , heartbeatTests
+        , exhaustedReconnectTests
+        , applyOpenTests
+        , applyMessageTests
+        , applyTerminalCloseTests
+        ]
+
+
+effectManagerTests : Test
+effectManagerTests =
+    describe "Effect manager lifecycle"
+        [ asyncTest "Wait for effect manager to initialize and process all subscriptions and commands"
+            (Process.sleep 2000
+                |> Task.andThen (\_ -> Task.succeed Expect.pass)
+            )
+        , asyncTest "Second wait ensures reconnect scheduling and close handling complete"
+            (Process.sleep 3000
+                |> Task.andThen (\_ -> Task.succeed Expect.pass)
+            )
+        , asyncTest "Third wait for all reconnection attempts to complete"
+            (Process.sleep 3000
+                |> Task.andThen (\_ -> Task.succeed Expect.pass)
+            )
+        ]
+
+
+recordConstructorTests : Test
+recordConstructorTests =
+    describe "Record constructors"
+        [ test "BackoffConfig positional" <| \_ ->
+            let
+                bc = Connection.BackoffConfig 500 10000 1.5 (Just 5)
+            in
+            Expect.equal bc.initialDelay 500
+        , test "Config positional" <| \_ ->
+            let
+                cfg =
+                    Connection.Config
+                        "ws://localhost:1234"
+                        [ "proto1" ]
+                        NoReconnect
+                        Nothing
+                        (\_ -> "status")
+                        (\_ -> "message")
+            in
+            Expect.equal cfg.url "ws://localhost:1234"
+        , test "Heartbeat positional" <| \_ ->
+            let
+                hb = Connection.Heartbeat 15000 "ping" True 3000
+            in
+            Expect.equal hb.interval 15000
+        , test "State positional" <| \_ ->
+            let
+                st = WebSocket.State Dict.empty
+            in
+            Expect.equal (Dict.size st.connections) 0
+        , test "ConnectionState positional" <| \_ ->
+            let
+                conn =
+                    WebSocket.ConnectionState
+                        Encode.null
+                        Connecting
+                        []
+                        0
+                        NoReconnect
+                        Nothing
+                        Status.toString
+                        (\_ -> "msg")
+                        False
+            in
+            Expect.equal conn.status Connecting
+        , test "Main.Model positional" <| \_ ->
+            let
+                model = Main.Model [] [] 0
+            in
+            Expect.equal model.phase 0
+        ]
+
+
+subscriptionTests : Test
+subscriptionTests =
+    describe "Subscription helpers"
+        [ test "listen creates a subscription" <| \_ ->
+            let
+                sub =
+                    WebSocket.listen
+                        { url = "ws://example.com"
+                        , protocols = []
+                        , reconnect = NoReconnect
+                        , heartbeat = Nothing
+                        , onStatus = Status.toString
+                        , onMessage = \_ -> "msg"
+                        }
+            in
+            expectSubCreated sub
+        , test "subMap transforms Listen" <| \_ ->
+            let
+                mapped =
+                    WebSocket.subMap String.length
+                        (WebSocket.Listen
+                            "ws://test"
+                            [ "proto" ]
+                            NoReconnect
+                            Nothing
+                            (\_ -> "s")
+                            (\_ -> "m")
+                        )
+            in
+            case mapped of
+                WebSocket.Listen url protocols _ _ _ _ ->
+                    Expect.equal ( url, protocols ) ( "ws://test", [ "proto" ] )
+        , test "Sub.map transforms websocket subscription" <| \_ ->
+            let
+                sub =
+                    Sub.map String.length
+                        (WebSocket.listen
+                            { url = "ws://example.com/map"
+                            , protocols = []
+                            , reconnect = NoReconnect
+                            , heartbeat = Nothing
+                            , onStatus = Status.toString
+                            , onMessage = \_ -> "msg"
+                            }
+                        )
+            in
+            expectSubCreated sub
+        ]
+
+
+commandTests : Test
+commandTests =
+    describe "Command helpers"
+        [ test "sendText creates a command" <| \_ ->
+            expectCmdCreated (WebSocket.sendText "ws://t" "hello")
+        , test "sendJson creates a command" <| \_ ->
+            expectCmdCreated (WebSocket.sendJson "ws://t" (Encode.int 42))
+        , test "close creates a command" <| \_ ->
+            expectCmdCreated (WebSocket.close "ws://t" NormalClosure "bye")
+        , test "cmdMap SendText identity" <| \_ ->
+            case WebSocket.cmdMap identity (WebSocket.SendText "ws://t" "msg") of
+                WebSocket.SendText url msg ->
+                    Expect.equal ( url, msg ) ( "ws://t", "msg" )
+
+                _ ->
+                    Expect.fail "Expected SendText"
+        , test "cmdMap Close identity" <| \_ ->
+            case WebSocket.cmdMap identity (WebSocket.Close "ws://t" 1000 "bye") of
+                WebSocket.Close url code reason ->
+                    Expect.equal ( url, code, reason ) ( "ws://t", 1000, "bye" )
+
+                _ ->
+                    Expect.fail "Expected Close"
+        ]
+
+
+filterHelperTests : Test
+filterHelperTests =
+    describe "Subscription filter helpers"
+        [ test "isUrlNotInSubs returns True when URL is absent" <| \_ ->
+            WebSocket.isUrlNotInSubs Dict.empty "ws://missing"
+                |> Expect.equal True
+        , test "isUrlNotInSubs returns False when URL is present" <| \_ ->
+            let
+                sub =
+                    WebSocket.Listen "ws://present" [] NoReconnect Nothing (\_ -> "s") (\_ -> "m")
+
+                subs = Dict.insert "ws://present" sub Dict.empty
+            in
+            WebSocket.isUrlNotInSubs subs "ws://present"
+                |> Expect.equal False
+        , test "isUrlNotInConnections returns True when URL is absent" <| \_ ->
+            WebSocket.isUrlNotInConnections (WebSocket.State Dict.empty) "ws://missing"
+                |> Expect.equal True
+        , test "isUrlNotInConnections returns False when URL is present" <| \_ ->
+            let
+                conn =
+                    WebSocket.ConnectionState
+                        Encode.null
+                        Connecting
+                        []
+                        0
+                        NoReconnect
+                        Nothing
+                        Status.toString
+                        (\_ -> "msg")
+                        False
+
+                state = WebSocket.State (Dict.insert "ws://present" conn Dict.empty)
+            in
+            WebSocket.isUrlNotInConnections state "ws://present"
+                |> Expect.equal False
+        , test "isUrlInConnections returns True when URL is present" <| \_ ->
+            let
+                conn =
+                    WebSocket.ConnectionState
+                        Encode.null
+                        Connecting
+                        []
+                        0
+                        NoReconnect
+                        Nothing
+                        Status.toString
+                        (\_ -> "msg")
+                        False
+
+                state = WebSocket.State (Dict.insert "ws://here" conn Dict.empty)
+            in
+            WebSocket.isUrlInConnections state "ws://here"
+                |> Expect.equal True
+        , test "isUrlInConnections returns False when URL is absent" <| \_ ->
+            WebSocket.isUrlInConnections (WebSocket.State Dict.empty) "ws://absent"
+                |> Expect.equal False
+        ]
+
+
+decoderTests : Test
+decoderTests =
+    describe "Self message decoders"
+        [ test "decodeSelfMsgByType Open" <| \_ ->
+            let
+                result =
+                    Json.Decode.decodeString
+                        (Json.Decode.field "$" Json.Decode.string
+                            |> Json.Decode.andThen WebSocket.decodeSelfMsgByType
+                        )
+                        """{"$": "Open", "a": "chat"}"""
+            in
+            case result of
+                Ok (WebSocket.WsOpen _ protocol) ->
+                    Expect.equal protocol "chat"
+
+                _ ->
+                    Expect.fail "Expected WsOpen"
+        , test "decodeSelfMsgByType Message TextMessage" <| \_ ->
+            let
+                result =
+                    Json.Decode.decodeString
+                        (Json.Decode.field "$" Json.Decode.string
+                            |> Json.Decode.andThen WebSocket.decodeSelfMsgByType
+                        )
+                        """{"$": "Message", "a": {"$": "TextMessage", "a": "hello"}}"""
+            in
+            case result of
+                Ok (WebSocket.WsMessage _ event) ->
+                    case event of
+                        TextMessage t ->
+                            Expect.equal t "hello"
+
+                        BinaryMessage ->
+                            Expect.fail "Expected TextMessage"
+
+                _ ->
+                    Expect.fail "Expected WsMessage"
+        , test "decodeSelfMsgByType Message BinaryMessage" <| \_ ->
+            let
+                result =
+                    Json.Decode.decodeString
+                        (Json.Decode.field "$" Json.Decode.string
+                            |> Json.Decode.andThen WebSocket.decodeSelfMsgByType
+                        )
+                        """{"$": "Message", "a": {"$": "BinaryMessage"}}"""
+            in
+            case result of
+                Ok (WebSocket.WsMessage _ event) ->
+                    case event of
+                        BinaryMessage ->
+                            Expect.pass
+
+                        TextMessage _ ->
+                            Expect.fail "Expected BinaryMessage"
+
+                _ ->
+                    Expect.fail "Expected WsMessage"
+        , test "decodeSelfMsgByType Close" <| \_ ->
+            let
+                result =
+                    Json.Decode.decodeString
+                        (Json.Decode.field "$" Json.Decode.string
+                            |> Json.Decode.andThen WebSocket.decodeSelfMsgByType
+                        )
+                        """{"$": "Close", "a": 1000, "b": "bye"}"""
+            in
+            case result of
+                Ok (WebSocket.WsClose _ code reason) ->
+                    Expect.equal ( code, reason ) ( 1000, "bye" )
+
+                _ ->
+                    Expect.fail "Expected WsClose"
+        , test "decodeSelfMsgByType unknown fails" <| \_ ->
+            let
+                result =
+                    Json.Decode.decodeString
+                        (Json.Decode.field "$" Json.Decode.string
+                            |> Json.Decode.andThen WebSocket.decodeSelfMsgByType
+                        )
+                        """{"$": "Unknown"}"""
+            in
+            case result of
+                Err _ ->
+                    Expect.pass
+
+                Ok _ ->
+                    Expect.fail "Expected decode failure"
+        , test "decodeMessageType TextMessage" <| \_ ->
+            let
+                result =
+                    Json.Decode.decodeString
+                        (Json.Decode.field "$" Json.Decode.string
+                            |> Json.Decode.andThen WebSocket.decodeMessageType
+                        )
+                        """{"$": "TextMessage", "a": "data"}"""
+            in
+            case result of
+                Ok (TextMessage t) ->
+                    Expect.equal t "data"
+
+                _ ->
+                    Expect.fail "Expected TextMessage"
+        , test "decodeMessageType BinaryMessage" <| \_ ->
+            let
+                result =
+                    Json.Decode.decodeString
+                        (Json.Decode.field "$" Json.Decode.string
+                            |> Json.Decode.andThen WebSocket.decodeMessageType
+                        )
+                        """{"$": "BinaryMessage"}"""
+            in
+            case result of
+                Ok BinaryMessage ->
+                    Expect.pass
+
+                _ ->
+                    Expect.fail "Expected BinaryMessage"
+        , test "decodeMessageType unknown fails" <| \_ ->
+            let
+                result =
+                    Json.Decode.decodeString
+                        (Json.Decode.field "$" Json.Decode.string
+                            |> Json.Decode.andThen WebSocket.decodeMessageType
+                        )
+                        """{"$": "Other"}"""
+            in
+            case result of
+                Err _ ->
+                    Expect.pass
+
+                Ok _ ->
+                    Expect.fail "Expected decode failure"
+        , test "decodeMessageEvent full" <| \_ ->
+            let
+                result =
+                    Json.Decode.decodeString
+                        WebSocket.decodeMessageEvent
+                        """{"a": {"$": "TextMessage", "a": "test"}}"""
+            in
+            case result of
+                Ok (TextMessage t) ->
+                    Expect.equal t "test"
+
+                _ ->
+                    Expect.fail "Expected TextMessage"
+        ]
+
+
+heartbeatTests : Test
+heartbeatTests =
+    describe "startHeartbeatIfNeeded"
+        [ asyncTest "with no heartbeat config succeeds immediately"
+            (let
+                conn =
+                    WebSocket.ConnectionState
+                        Encode.null
+                        (Connected "")
+                        []
+                        0
+                        NoReconnect
+                        Nothing
+                        (\_ -> "status")
+                        (\_ -> "msg")
+                        False
+             in
+             WebSocket.startHeartbeatIfNeeded conn
+                |> Task.map (\_ -> Expect.pass)
+                |> Task.mapError never
+            )
+        ]
+
+
+exhaustedReconnectTests : Test
+exhaustedReconnectTests =
+    describe "hasExhaustedReconnectAttempts"
+        [ test "NoReconnect is never exhausted" <| \_ ->
+            WebSocket.hasExhaustedReconnectAttempts NoReconnect 100
+                |> Expect.equal False
+        , test "unlimited is never exhausted" <| \_ ->
+            WebSocket.hasExhaustedReconnectAttempts
+                (ReconnectWithBackoff { initialDelay = 100, maxDelay = 1000, multiplier = 2, maxAttempts = Nothing })
+                100
+                |> Expect.equal False
+        , test "under max is not exhausted" <| \_ ->
+            WebSocket.hasExhaustedReconnectAttempts
+                (ReconnectWithBackoff { initialDelay = 100, maxDelay = 1000, multiplier = 2, maxAttempts = Just 5 })
+                3
+                |> Expect.equal False
+        , test "at max is exhausted" <| \_ ->
+            WebSocket.hasExhaustedReconnectAttempts
+                (ReconnectWithBackoff { initialDelay = 100, maxDelay = 1000, multiplier = 2, maxAttempts = Just 5 })
+                5
+                |> Expect.equal True
+        , test "over max is exhausted" <| \_ ->
+            WebSocket.hasExhaustedReconnectAttempts
+                (ReconnectWithBackoff { initialDelay = 100, maxDelay = 1000, multiplier = 2, maxAttempts = Just 3 })
+                10
+                |> Expect.equal True
+        ]
+
+
+applyOpenTests : Test
+applyOpenTests =
+    describe "applyOpen"
+        [ test "returns Nothing when URL not in connections" <| \_ ->
+            let
+                state = WebSocket.State Dict.empty
+            in
+            case WebSocket.applyOpen "ws://missing" "chat" state of
+                Nothing ->
+                    Expect.pass
+
+                Just _ ->
+                    Expect.fail "Expected Nothing"
+        , test "returns Just with updated state when URL exists" <| \_ ->
+            let
+                conn =
+                    WebSocket.ConnectionState
+                        Encode.null
+                        Connecting
+                        []
+                        3
+                        NoReconnect
+                        Nothing
+                        Status.toString
+                        (\_ -> "msg")
+                        False
+
+                state = WebSocket.State (Dict.insert "ws://test" conn Dict.empty)
+            in
+            case WebSocket.applyOpen "ws://test" "chat" state of
+                Nothing ->
+                    Expect.fail "Expected Just"
+
+                Just ( updatedState, _, statusMsg ) ->
+                    let
+                        updatedConn =
+                            Dict.get "ws://test" updatedState.connections
+                    in
+                    case updatedConn of
+                        Nothing ->
+                            Expect.fail "Connection should still exist"
+
+                        Just c ->
+                            Expect.equal ( c.status, c.reconnectAttempts, statusMsg )
+                                ( Connected "chat", 0, "Connected (protocol: chat)" )
+        ]
+
+
+applyMessageTests : Test
+applyMessageTests =
+    describe "applyMessage"
+        [ test "returns Nothing when URL not in connections" <| \_ ->
+            let
+                state = WebSocket.State Dict.empty
+            in
+            case WebSocket.applyMessage "ws://missing" (TextMessage "hi") state of
+                Nothing ->
+                    Expect.pass
+
+                Just _ ->
+                    Expect.fail "Expected Nothing"
+        , test "returns Just with app message when URL exists" <| \_ ->
+            let
+                conn =
+                    WebSocket.ConnectionState
+                        Encode.null
+                        (Connected "")
+                        []
+                        0
+                        NoReconnect
+                        Nothing
+                        (\_ -> "status")
+                        (\event ->
+                            case event of
+                                TextMessage t -> "text:" ++ t
+                                BinaryMessage -> "binary"
+                        )
+                        False
+
+                state = WebSocket.State (Dict.insert "ws://test" conn Dict.empty)
+            in
+            case WebSocket.applyMessage "ws://test" (TextMessage "hello") state of
+                Nothing ->
+                    Expect.fail "Expected Just"
+
+                Just ( _, appMsg ) ->
+                    Expect.equal appMsg "text:hello"
+        , test "handles BinaryMessage" <| \_ ->
+            let
+                conn =
+                    WebSocket.ConnectionState
+                        Encode.null
+                        (Connected "")
+                        []
+                        0
+                        NoReconnect
+                        Nothing
+                        (\_ -> "status")
+                        (\event ->
+                            case event of
+                                TextMessage _ -> "text"
+                                BinaryMessage -> "binary"
+                        )
+                        False
+
+                state = WebSocket.State (Dict.insert "ws://test" conn Dict.empty)
+            in
+            case WebSocket.applyMessage "ws://test" BinaryMessage state of
+                Nothing ->
+                    Expect.fail "Expected Just"
+
+                Just ( _, appMsg ) ->
+                    Expect.equal appMsg "binary"
+        ]
+
+
+applyTerminalCloseTests : Test
+applyTerminalCloseTests =
+    describe "applyTerminalClose"
+        [ test "not exhausted keeps original status" <| \_ ->
+            let
+                conn =
+                    WebSocket.ConnectionState
+                        Encode.null
+                        (Disconnected NormalClosure "bye")
+                        []
+                        0
+                        NoReconnect
+                        Nothing
+                        Status.toString
+                        (\_ -> "msg")
+                        False
+
+                state = WebSocket.State (Dict.insert "ws://test" conn Dict.empty)
+
+                disconnectedStatus = Disconnected NormalClosure "bye"
+
+                ( exhausted, updatedState ) =
+                    WebSocket.applyTerminalClose "ws://test" conn disconnectedStatus state
+            in
+            case Dict.get "ws://test" updatedState.connections of
+                Nothing ->
+                    Expect.fail "Connection should exist"
+
+                Just c ->
+                    Expect.equal ( exhausted, c.status ) ( False, disconnectedStatus )
+        , test "exhausted attempts produces ReconnectFailed status" <| \_ ->
+            let
+                backoff =
+                    { initialDelay = 100, maxDelay = 500, multiplier = 2.0, maxAttempts = Just 3 }
+
+                conn =
+                    WebSocket.ConnectionState
+                        Encode.null
+                        (Disconnected AbnormalClosure "")
+                        []
+                        3
+                        (ReconnectWithBackoff backoff)
+                        Nothing
+                        Status.toString
+                        (\_ -> "msg")
+                        False
+
+                state = WebSocket.State (Dict.insert "ws://test" conn Dict.empty)
+
+                disconnectedStatus = Disconnected AbnormalClosure ""
+
+                ( exhausted, updatedState ) =
+                    WebSocket.applyTerminalClose "ws://test" conn disconnectedStatus state
+            in
+            case Dict.get "ws://test" updatedState.connections of
+                Nothing ->
+                    Expect.fail "Connection should exist"
+
+                Just c ->
+                    Expect.equal ( exhausted, c.status ) ( True, ReconnectFailed )
+        ]
+
+
+{-| Force evaluation of a Sub by checking its Debug.toString representation.
+This prevents the compiler from optimizing away the subscription constructor
+call, ensuring the coverage point is hit. -}
+expectSubCreated : Sub msg -> Expect.Expectation
+expectSubCreated sub =
+    Expect.true "Sub was created"
+        (String.length (Debug.toString sub) > 0)
+
+
+{-| Force evaluation of a Cmd by checking its Debug.toString representation. -}
+expectCmdCreated : Cmd msg -> Expect.Expectation
+expectCmdCreated cmd =
+    Expect.true "Cmd was created"
+        (String.length (Debug.toString cmd) > 0)

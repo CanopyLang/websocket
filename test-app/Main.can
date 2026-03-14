@@ -1,0 +1,141 @@
+module Main exposing (main, Model)
+
+{-| A headless Platform.worker that exercises the WebSocket effect manager.
+
+Subscribes via WebSocket.listen to trigger the full effect manager lifecycle:
+init, onEffects, processSubscriptionChanges, openNewConnections, openConnection,
+finishOpen. When the connection fails (no server), the close event triggers
+onSelfMsg, handleClose, handleTerminalClose, and scheduleReconnect.
+
+Sends commands to exercise sendText, sendJson, and close code paths through
+processCommands and processOneCommand.
+-}
+
+import Json.Encode as Encode
+import Platform
+import WebSocket
+import WebSocket.CloseCode as CloseCode
+import WebSocket.Connection as Connection exposing (MessageEvent(..), ReconnectPolicy(..))
+import WebSocket.Status as Status exposing (Status(..))
+
+
+type alias Model =
+    { statuses : List String
+    , messages : List String
+    , phase : Int
+    }
+
+
+type Msg
+    = WsStatus Status
+    | WsMessage MessageEvent
+    | WsStatus2 Status
+    | WsMessage2 MessageEvent
+
+
+main : Program () Model Msg
+main =
+    Platform.worker
+        { init = init
+        , update = update
+        , subscriptions = subscriptions
+        }
+
+
+init : () -> ( Model, Cmd Msg )
+init _ =
+    ( { statuses = []
+      , messages = []
+      , phase = 0
+      }
+    , Cmd.batch
+        [ WebSocket.sendText "ws://localhost:19876/echo" "hello"
+        , WebSocket.sendJson "ws://localhost:19876/echo" (Encode.string "json-msg")
+        , WebSocket.close "ws://localhost:19876/close-target" CloseCode.NormalClosure "done"
+        ]
+    )
+
+
+update : Msg -> Model -> ( Model, Cmd Msg )
+update msg model =
+    case msg of
+        WsStatus status ->
+            ( { model
+                | statuses = Status.toString status :: model.statuses
+                , phase = model.phase + 1
+              }
+            , if model.phase == 2 then
+                WebSocket.close "ws://localhost:19876/echo" CloseCode.NormalClosure "test-close"
+
+              else
+                Cmd.none
+            )
+
+        WsMessage event ->
+            let
+                msgStr =
+                    case event of
+                        TextMessage t ->
+                            t
+
+                        BinaryMessage ->
+                            "binary"
+            in
+            ( { model | messages = msgStr :: model.messages }, Cmd.none )
+
+        WsStatus2 _ ->
+            ( model, Cmd.none )
+
+        WsMessage2 _ ->
+            ( model, Cmd.none )
+
+
+{-| Subscriptions change based on phase to exercise different effect manager
+code paths. Phase 0-2: two subscriptions (exercises stepBoth). Phase 3+:
+one subscription removed (exercises closeConnections/closeOne). -}
+subscriptions : Model -> Sub Msg
+subscriptions model =
+    let
+        backoff =
+            { initialDelay = 100
+            , maxDelay = 500
+            , multiplier = 2.0
+            , maxAttempts = Just 2
+            }
+
+        heartbeat =
+            { interval = 5000
+            , message = "ping"
+            , expectPong = False
+            , pongTimeout = 3000
+            }
+    in
+    if model.phase > 3 then
+        WebSocket.listen
+            { url = "ws://localhost:19876/echo"
+            , protocols = []
+            , reconnect = ReconnectWithBackoff backoff
+            , heartbeat = Just heartbeat
+            , onStatus = WsStatus
+            , onMessage = WsMessage
+            }
+
+    else
+        Sub.batch
+            [ WebSocket.listen
+                { url = "ws://localhost:19876/echo"
+                , protocols = [ "chat" ]
+                , reconnect = ReconnectWithBackoff backoff
+                , heartbeat = Just heartbeat
+                , onStatus = WsStatus
+                , onMessage = WsMessage
+                }
+            , WebSocket.listen
+                { url = "ws://localhost:19876/other"
+                , protocols = []
+                , reconnect = NoReconnect
+                , heartbeat = Nothing
+                , onStatus = WsStatus2
+                , onMessage = WsMessage2
+                }
+            ]

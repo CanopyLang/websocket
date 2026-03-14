@@ -9,6 +9,20 @@ effect module WebSocket where { command = MyCmd, subscription = MySub } exposing
     , cmdMap
     , toStatusMsg
     , toMessageMsg
+    , State
+    , ConnectionState
+    , SelfMsg(..)
+    , decodeSelfMsgByType
+    , decodeMessageType
+    , decodeMessageEvent
+    , isUrlNotInSubs
+    , isUrlNotInConnections
+    , isUrlInConnections
+    , startHeartbeatIfNeeded
+    , hasExhaustedReconnectAttempts
+    , applyOpen
+    , applyMessage
+    , applyTerminalClose
     )
 
 
@@ -133,6 +147,7 @@ type alias State msg =
 type alias ConnectionState msg =
     { handle : Json.Decode.Value
     , status : Status
+    , protocols : List String
     , reconnectAttempts : Int
     , reconnectPolicy : ReconnectPolicy
     , heartbeatConfig : Maybe Connection.Heartbeat
@@ -197,17 +212,41 @@ processSubscriptionChanges router activeSubs state =
             Dict.keys activeSubs
 
         toClose =
-            List.filter (\url -> not (Dict.member url activeSubs)) currentUrls
+            List.filter (isUrlNotInSubs activeSubs) currentUrls
 
         toOpen =
-            List.filter (\url -> not (Dict.member url state.connections)) activeUrls
+            List.filter (isUrlNotInConnections state) activeUrls
 
         toUpdate =
-            List.filter (\url -> Dict.member url state.connections) activeUrls
+            List.filter (isUrlInConnections state) activeUrls
     in
     closeConnections toClose state
         |> Task.andThen (openNewConnections router activeSubs toOpen)
         |> Task.andThen (updateExistingSubs activeSubs toUpdate)
+
+
+{-| Check if a URL is not present in the active subscriptions dict.
+Used to identify connections that should be closed.
+-}
+isUrlNotInSubs : Dict String (MySub msg) -> String -> Bool
+isUrlNotInSubs activeSubs url =
+    not (Dict.member url activeSubs)
+
+
+{-| Check if a URL is not present in the current connections.
+Used to identify new connections that should be opened.
+-}
+isUrlNotInConnections : State msg -> String -> Bool
+isUrlNotInConnections state url =
+    not (Dict.member url state.connections)
+
+
+{-| Check if a URL is present in the current connections.
+Used to identify existing connections whose callbacks should be updated.
+-}
+isUrlInConnections : State msg -> String -> Bool
+isUrlInConnections state url =
+    Dict.member url state.connections
 
 
 closeConnections : List String -> State msg -> Task Never (State msg)
@@ -255,15 +294,16 @@ openConnection router url protocols reconnect heartbeat onStatus onMessage state
             Platform.sendToSelf router (decodeSelfEvent url event)
     in
     WebSocketFFI.connect url protocols sendSelf
-        |> Task.andThen (finishOpen url reconnect heartbeat onStatus onMessage state)
+        |> Task.andThen (finishOpen url protocols reconnect heartbeat onStatus onMessage state)
 
 
-finishOpen : String -> ReconnectPolicy -> Maybe Connection.Heartbeat -> (Status -> msg) -> (MessageEvent -> msg) -> State msg -> Json.Decode.Value -> Task Never (State msg)
-finishOpen url reconnect heartbeat onStatus onMessage state handle =
+finishOpen : String -> List String -> ReconnectPolicy -> Maybe Connection.Heartbeat -> (Status -> msg) -> (MessageEvent -> msg) -> State msg -> Json.Decode.Value -> Task Never (State msg)
+finishOpen url protocols reconnect heartbeat onStatus onMessage state handle =
     let
         conn =
             { handle = handle
             , status = Status.Connecting
+            , protocols = protocols
             , reconnectAttempts = 0
             , reconnectPolicy = reconnect
             , heartbeatConfig = heartbeat
@@ -423,10 +463,23 @@ onSelfMsg : Platform.Router msg SelfMsg -> SelfMsg -> State msg -> Task Never (S
 onSelfMsg router selfMsg state =
     case selfMsg of
         WsOpen url protocol ->
-            handleOpen router url protocol state
+            case applyOpen url protocol state of
+                Nothing ->
+                    Task.succeed state
+
+                Just ( updatedState, conn, statusMsg ) ->
+                    Platform.sendToApp router statusMsg
+                        |> Task.andThen (\_ -> startHeartbeatIfNeeded conn)
+                        |> Task.andThen (\_ -> Task.succeed updatedState)
 
         WsMessage url msgEvent ->
-            handleMessage router url msgEvent state
+            case applyMessage url msgEvent state of
+                Nothing ->
+                    Task.succeed state
+
+                Just ( resultState, appMsg ) ->
+                    Platform.sendToApp router appMsg
+                        |> Task.andThen (\_ -> Task.succeed resultState)
 
         WsClose url code reason ->
             handleClose router url code reason state
@@ -435,11 +488,15 @@ onSelfMsg router selfMsg state =
             handleReconnect router url state
 
 
-handleOpen : Platform.Router msg SelfMsg -> String -> String -> State msg -> Task Never (State msg)
-handleOpen router url protocol state =
+{-| Compute the state update for a WebSocket open event.
+Returns Nothing if the URL has no active connection, or Just the updated
+state, the original connection (for heartbeat), and the status message.
+-}
+applyOpen : String -> String -> State msg -> Maybe ( State msg, ConnectionState msg, msg )
+applyOpen url protocol state =
     case Dict.get url state.connections of
         Nothing ->
-            Task.succeed state
+            Nothing
 
         Just conn ->
             let
@@ -451,16 +508,8 @@ handleOpen router url protocol state =
 
                 updatedState =
                     { state | connections = Dict.insert url updatedConn state.connections }
-
-                notifyCmd =
-                    Platform.sendToApp router (conn.onStatus newStatus)
-
-                heartbeatCmd =
-                    startHeartbeatIfNeeded conn
             in
-            notifyCmd
-                |> Task.andThen (\_ -> heartbeatCmd)
-                |> Task.andThen (\_ -> Task.succeed updatedState)
+            Just ( updatedState, conn, conn.onStatus newStatus )
 
 
 startHeartbeatIfNeeded : ConnectionState msg -> Task Never ()
@@ -473,15 +522,18 @@ startHeartbeatIfNeeded conn =
             WebSocketFFI.startHeartbeat conn.handle hb.interval hb.message
 
 
-handleMessage : Platform.Router msg SelfMsg -> String -> MessageEvent -> State msg -> Task Never (State msg)
-handleMessage router url msgEvent state =
+{-| Compute the app message for a WebSocket message event.
+Returns Nothing if the URL has no active connection, or Just the state
+and the app message to send.
+-}
+applyMessage : String -> MessageEvent -> State msg -> Maybe ( State msg, msg )
+applyMessage url msgEvent state =
     case Dict.get url state.connections of
         Nothing ->
-            Task.succeed state
+            Nothing
 
         Just conn ->
-            Platform.sendToApp router (conn.onMessage msgEvent)
-                |> Task.andThen (\_ -> Task.succeed state)
+            Just ( state, conn.onMessage msgEvent )
 
 
 handleClose : Platform.Router msg SelfMsg -> String -> Int -> String -> State msg -> Task Never (State msg)
@@ -508,7 +560,17 @@ handleClose router url rawCode reason state =
                     if shouldRetry then
                         scheduleReconnect router url conn state
                     else
-                        handleTerminalClose url conn newStatus state router
+                        let
+                            ( exhausted, terminalState ) =
+                                applyTerminalClose url conn newStatus state
+                        in
+                        (if exhausted then
+                            Platform.sendToApp router (conn.onStatus Status.ReconnectFailed)
+
+                        else
+                            Task.succeed ()
+                        )
+                            |> Task.andThen (\_ -> Task.succeed terminalState)
                 )
 
 
@@ -552,24 +614,18 @@ scheduleReconnect router url conn state =
                 |> Task.andThen (\_ -> Task.succeed updatedState)
 
 
-handleTerminalClose : String -> ConnectionState msg -> Status -> State msg -> Platform.Router msg SelfMsg -> Task Never (State msg)
-handleTerminalClose url conn newStatus state router =
+{-| Compute the final status and state for a terminal close event.
+Determines whether reconnection attempts have been exhausted and
+returns the appropriate final status and updated state.
+-}
+applyTerminalClose : String -> ConnectionState msg -> Status -> State msg -> ( Bool, State msg )
+applyTerminalClose url conn newStatus state =
     let
-        hasExhaustedAttempts =
-            case conn.reconnectPolicy of
-                NoReconnect ->
-                    False
-
-                ReconnectWithBackoff config ->
-                    case config.maxAttempts of
-                        Nothing ->
-                            False
-
-                        Just max ->
-                            conn.reconnectAttempts >= max
+        exhausted =
+            hasExhaustedReconnectAttempts conn.reconnectPolicy conn.reconnectAttempts
 
         finalStatus =
-            if hasExhaustedAttempts then
+            if exhausted then
                 Status.ReconnectFailed
 
             else
@@ -581,13 +637,25 @@ handleTerminalClose url conn newStatus state router =
         updatedState =
             { state | connections = Dict.insert url updatedConn state.connections }
     in
-    (if hasExhaustedAttempts then
-        Platform.sendToApp router (conn.onStatus Status.ReconnectFailed)
+    ( exhausted, updatedState )
 
-    else
-        Task.succeed ()
-    )
-        |> Task.andThen (\_ -> Task.succeed updatedState)
+
+{-| Check if reconnection attempts have been exhausted based on the policy
+and the number of attempts already made.
+-}
+hasExhaustedReconnectAttempts : ReconnectPolicy -> Int -> Bool
+hasExhaustedReconnectAttempts policy attempts =
+    case policy of
+        NoReconnect ->
+            False
+
+        ReconnectWithBackoff config ->
+            case config.maxAttempts of
+                Nothing ->
+                    False
+
+                Just max ->
+                    attempts >= max
 
 
 handleReconnect : Platform.Router msg SelfMsg -> String -> State msg -> Task Never (State msg)
@@ -607,7 +675,7 @@ handleReconnect router url state =
                 in
                 WebSocketFFI.destroy conn.handle
                     |> Task.andThen (\_ ->
-                        WebSocketFFI.connect url (protocolsFromPolicy conn.reconnectPolicy) sendSelf
+                        WebSocketFFI.connect url conn.protocols sendSelf
                     )
                     |> Task.andThen (\newHandle ->
                         let
@@ -619,11 +687,6 @@ handleReconnect router url state =
                         in
                         Task.succeed { state | connections = Dict.insert url updatedConn state.connections }
                     )
-
-
-protocolsFromPolicy : ReconnectPolicy -> List String
-protocolsFromPolicy _ =
-    []
 
 
 
