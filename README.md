@@ -104,7 +104,7 @@ reconnectPolicy =
         }
 ```
 
-Only recoverable close codes (abnormal closure, internal error, service restart, try again later, bad gateway, and custom codes) trigger reconnection. Protocol errors and policy violations do not.
+Only recoverable close codes trigger reconnection: abnormal closure, going away (rolling deploys/proxy restarts), internal error, service restart, try again later, bad gateway, and custom codes. Protocol errors and policy violations do not.
 
 ## Heartbeat
 
@@ -116,9 +116,12 @@ heartbeat =
         { interval = 30000
         , message = "ping"
         , expectPong = False
+        , pongMessage = "pong"
         , pongTimeout = 5000
         }
 ```
+
+Set `expectPong = True` and configure `pongMessage` to match your server's reply. The connection will close and reconnect if no matching pong is received within `pongTimeout` milliseconds.
 
 ## License
 

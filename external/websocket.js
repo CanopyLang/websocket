@@ -48,8 +48,9 @@ var connect = F3(function(url, protocols, sendToSelf) {
 					));
 				} else {
 					// event.data is an ArrayBuffer (ws.binaryType === 'arraybuffer').
-					// Wrap it in a Uint8Array so Canopy's Bytes FFI can decode it.
-					var bytes = new Uint8Array(event.data);
+					// Convert to a plain Array so Json.Decode.list passes Array.isArray().
+					// new Uint8Array produces a TypedArray which fails that check.
+					var bytes = Array.from(new Uint8Array(event.data));
 					_Scheduler_rawSpawn(sendToSelf(
 						_Json_wrap({ $: 'Message', a: { $: 'BinaryMessage', a: bytes } })
 					));
@@ -107,27 +108,6 @@ var sendText = F2(function(handle, message) {
 	});
 });
 
-
-/**
- * Send a text message and return a Result indicating success or failure.
- * Fails with an error string if the connection is not open or send throws.
- *
- * @canopy-type a -> String -> Task String ()
- * @name sendTextResult
- */
-var sendTextResult = F2(function(handle, message) {
-	return _Scheduler_binding(function(callback) {
-		if (!handle || !handle.ws || handle.ws.readyState !== 1) {
-			callback(_Scheduler_fail('NotConnected'));
-			return;
-		}
-		try {
-			handle.ws.send(message);
-			callback(_Scheduler_succeed(_Utils_Tuple0));
-		} catch (e) {
-			callback(_Scheduler_fail(e.message || 'SendFailed'));
-		}
-	});
 });
 
 
@@ -316,7 +296,7 @@ var startHeartbeatWithPong = F6(function(handle, interval, pingMessage, expectPo
 						handle.timers.pongTimeout = setTimeout(function() {
 							if (handle.ws && handle.ws.readyState === 1) {
 								try {
-									handle.ws.close(1001, 'pong timeout');
+									handle.ws.close(1006, 'pong timeout');
 								} catch (e) {}
 							}
 						}, pongTimeout);
@@ -343,6 +323,10 @@ var stopHeartbeat = function(handle) {
 		if (handle && handle.timers && handle.timers.heartbeat) {
 			clearInterval(handle.timers.heartbeat);
 			delete handle.timers.heartbeat;
+		}
+		if (handle && handle.timers && handle.timers.pongTimeout) {
+			clearTimeout(handle.timers.pongTimeout);
+			delete handle.timers.pongTimeout;
 		}
 		callback(_Scheduler_succeed(_Utils_Tuple0));
 	});

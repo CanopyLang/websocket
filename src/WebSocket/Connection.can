@@ -95,11 +95,18 @@ type alias BackoffConfig =
 
 Sends a ping message at regular intervals to detect dead connections
 and prevent proxies/load balancers from closing idle connections.
+
+- `interval` - Milliseconds between ping messages
+- `message` - Text sent as the ping payload
+- `expectPong` - Whether to wait for a pong reply and close on timeout
+- `pongMessage` - Expected pong reply text (only used when `expectPong = True`)
+- `pongTimeout` - Milliseconds to wait for pong before closing (only used when `expectPong = True`)
 -}
 type alias Heartbeat =
     { interval : Float
     , message : String
     , expectPong : Bool
+    , pongMessage : String
     , pongTimeout : Float
     }
 
@@ -133,6 +140,7 @@ defaultBackoff =
     { interval = 30000
     , message = "ping"
     , expectPong = False
+    , pongMessage = "pong"
     , pongTimeout = 5000
     }
 -}
@@ -141,6 +149,7 @@ defaultHeartbeat =
     { interval = 30000
     , message = "ping"
     , expectPong = False
+    , pongMessage = "pong"
     , pongTimeout = 5000
     }
 

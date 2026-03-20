@@ -200,15 +200,21 @@ isError code =
 {-| Whether the client should attempt to reconnect after this close code.
 
 Returns True for transient failures where the server may come back:
-AbnormalClosure, InternalError, ServiceRestart, TryAgainLater, BadGateway.
+AbnormalClosure, GoingAway, InternalError, ServiceRestart, TryAgainLater,
+BadGateway, Custom.
 
-Returns False for permanent failures that indicate a client/protocol problem:
-ProtocolError, UnsupportedData, PolicyViolation, InvalidPayload, etc.
+GoingAway (1001) is included because it covers rolling server deployments and
+proxy restarts — the endpoint is going away temporarily, not rejecting the
+client. Returns False for permanent failures that indicate a client/protocol
+problem: ProtocolError, UnsupportedData, PolicyViolation, InvalidPayload, etc.
 -}
 isRecoverable : CloseCode -> Bool
 isRecoverable code =
     case code of
         AbnormalClosure ->
+            True
+
+        GoingAway ->
             True
 
         InternalError ->

@@ -126,6 +126,8 @@ classificationTests =
             \() -> CloseCode.isRecoverable ServiceRestart |> Expect.equal True
         , test "Custom recoverable" <|
             \() -> CloseCode.isRecoverable (Custom 4000) |> Expect.equal True
+        , test "GoingAway recoverable" <|
+            \() -> CloseCode.isRecoverable GoingAway |> Expect.equal True
         , test "Normal not recoverable" <|
             \() -> CloseCode.isRecoverable NormalClosure |> Expect.equal False
         , test "Protocol not recoverable" <|

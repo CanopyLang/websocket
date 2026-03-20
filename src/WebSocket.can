@@ -12,6 +12,7 @@ effect module WebSocket where { command = MyCmd, subscription = MySub } exposing
     , toMessageMsg
     , State
     , ConnectionState
+    , PendingMsg(..)
     , SelfMsg(..)
     , decodeSelfMsgByType
     , decodeMessageType
@@ -504,6 +505,14 @@ processOneCommand router cmd state =
                             WebSocketFFI.sendText conn.handle message
                                 |> Task.andThen (\_ -> Task.succeed state)
 
+                        Status.Connecting ->
+                            -- Queue during initial connect: app may send before WsOpen fires
+                            let
+                                updatedConn =
+                                    { conn | pendingMessages = PendingText message :: List.take 99 conn.pendingMessages }
+                            in
+                            Task.succeed { state | connections = Dict.insert url updatedConn state.connections }
+
                         Status.Reconnecting _ _ ->
                             -- Prepend to queue (O(1)) and cap at 100, dropping the oldest
                             -- message (last element) when full. Messages are flushed FIFO
@@ -527,6 +536,14 @@ processOneCommand router cmd state =
                         Status.Connected _ ->
                             WebSocketFFI.sendBinary conn.handle bytes
                                 |> Task.andThen (\_ -> Task.succeed state)
+
+                        Status.Connecting ->
+                            -- Queue binary messages during initial connect, same as text
+                            let
+                                updatedConn =
+                                    { conn | pendingMessages = PendingBinary bytes :: List.take 99 conn.pendingMessages }
+                            in
+                            Task.succeed { state | connections = Dict.insert url updatedConn state.connections }
 
                         Status.Reconnecting _ _ ->
                             -- Queue binary messages during reconnect, same as text
@@ -637,7 +654,7 @@ startHeartbeatIfNeeded conn =
                     hb.interval
                     hb.message
                     hb.expectPong
-                    "pong"
+                    hb.pongMessage
                     hb.pongTimeout
 
             else

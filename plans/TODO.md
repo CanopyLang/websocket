@@ -8,10 +8,10 @@ WebSocket with effect module, reconnection logic, exponential backoff, heartbeat
 
 ## Features to Add
 
-- [ ] Binary message support (send/receive Bytes)
+- [x] Binary message support (send/receive Bytes) — fixed Array.from decode bug
+- [x] Message queuing during reconnection — covers both Connecting and Reconnecting
 - [ ] Per-message compression (permessage-deflate)
 - [ ] Connection pool — manage multiple WebSocket connections
-- [ ] Message queuing during reconnection — buffer messages while disconnected
 - [ ] Ping/pong frame handling
 - [ ] Subprotocol negotiation
 - [ ] Connection metrics (latency, message count, bytes transferred)

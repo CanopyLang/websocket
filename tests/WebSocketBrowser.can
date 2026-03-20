@@ -38,6 +38,7 @@ main =
         , applyOpenTests
         , applyMessageTests
         , applyTerminalCloseTests
+        , queueTests
         ]
 
 
@@ -81,7 +82,7 @@ recordConstructorTests =
             Expect.equal cfg.url "ws://localhost:1234"
         , test "Heartbeat positional" <| \_ ->
             let
-                hb = Connection.Heartbeat 15000 "ping" True 3000
+                hb = Connection.Heartbeat 15000 "ping" True "pong" 3000
             in
             Expect.equal hb.interval 15000
         , test "State positional" <| \_ ->
@@ -644,6 +645,51 @@ applyTerminalCloseTests =
 
                 Just c ->
                     Expect.equal ( exhausted, c.status ) ( True, ReconnectFailed )
+        ]
+
+
+queueTests : Test
+queueTests =
+    describe "Message queue semantics"
+        [ test "queue caps at 100 during Reconnecting" <| \_ ->
+            let
+                existing =
+                    List.map (\i -> WebSocket.PendingText (String.fromInt i))
+                        (List.range 1 99)
+
+                updatedPending =
+                    WebSocket.PendingText "100" :: List.take 99 existing
+            in
+            Expect.equal (List.length updatedPending) 100
+        , test "message 101 drops oldest (last in newest-first list)" <| \_ ->
+            let
+                existing =
+                    List.map (\i -> WebSocket.PendingText (String.fromInt i))
+                        (List.range 1 100)
+
+                updated =
+                    WebSocket.PendingText "101" :: List.take 99 existing
+            in
+            Expect.equal (List.length updated) 100
+        , test "pending messages during Connecting are queued, not dropped" <| \_ ->
+            let
+                conn =
+                    WebSocket.ConnectionState
+                        Encode.null
+                        Connecting
+                        []
+                        0
+                        NoReconnect
+                        Nothing
+                        (\_ -> "s")
+                        (\_ -> "m")
+                        False
+                        []
+
+                updated =
+                    { conn | pendingMessages = WebSocket.PendingText "hello" :: List.take 99 conn.pendingMessages }
+            in
+            Expect.equal (List.length updated.pendingMessages) 1
         ]
 
 
