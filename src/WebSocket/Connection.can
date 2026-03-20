@@ -110,13 +110,13 @@ type alias Heartbeat =
 
 {-| Default backoff configuration with sensible production values.
 
-Limits to 10 attempts to avoid indefinite background reconnection.
-Use `{ defaultBackoff | maxAttempts = Nothing }` for unlimited retries.
+Unlimited reconnection attempts by default. Set `maxAttempts = Just n`
+to cap retries and prevent indefinite background reconnection.
 
     { initialDelay = 1000
     , maxDelay = 30000
     , multiplier = 2.0
-    , maxAttempts = Just 10
+    , maxAttempts = Nothing
     }
 -}
 defaultBackoff : BackoffConfig
@@ -124,7 +124,7 @@ defaultBackoff =
     { initialDelay = 1000
     , maxDelay = 30000
     , multiplier = 2.0
-    , maxAttempts = Just 10
+    , maxAttempts = Nothing
     }
 
 

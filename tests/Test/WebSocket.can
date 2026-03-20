@@ -30,15 +30,23 @@ cmdMapTests =
                     WebSocket.SendText url msg ->
                         Expect.equal ( "ws://t", "hi" ) ( url, msg )
 
-                    WebSocket.Close _ _ _ ->
+                    _ ->
                         Expect.fail "Expected SendText"
+        , test "preserves SendBinary" <|
+            \() ->
+                case WebSocket.cmdMap String.toUpper (WebSocket.SendBinary "ws://t" [ 1, 2 ]) of
+                    WebSocket.SendBinary url bytes ->
+                        Expect.equal ( "ws://t", [ 1, 2 ] ) ( url, bytes )
+
+                    _ ->
+                        Expect.fail "Expected SendBinary"
         , test "preserves Close" <|
             \() ->
                 case WebSocket.cmdMap String.toUpper (WebSocket.Close "ws://t" 1000 "bye") of
                     WebSocket.Close url code reason ->
                         Expect.equal ( "ws://t", 1000, "bye" ) ( url, code, reason )
 
-                    WebSocket.SendText _ _ ->
+                    _ ->
                         Expect.fail "Expected Close"
         ]
 
@@ -58,7 +66,7 @@ helperTests =
                             Connection.TextMessage t ->
                                 t
 
-                            Connection.BinaryMessage ->
+                            Connection.BinaryMessage _ ->
                                 "bin"
                 in
                 WebSocket.toMessageMsg handler (Connection.TextMessage "hi")
@@ -71,9 +79,9 @@ helperTests =
                             Connection.TextMessage _ ->
                                 "txt"
 
-                            Connection.BinaryMessage ->
+                            Connection.BinaryMessage _ ->
                                 "bin"
                 in
-                WebSocket.toMessageMsg handler Connection.BinaryMessage
+                WebSocket.toMessageMsg handler (Connection.BinaryMessage [])
                     |> Expect.equal "bin"
         ]

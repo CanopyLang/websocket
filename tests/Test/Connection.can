@@ -100,20 +100,20 @@ messageTests =
                     Connection.TextMessage t ->
                         Expect.equal "hello" t
 
-                    Connection.BinaryMessage ->
+                    Connection.BinaryMessage _ ->
                         Expect.fail "Expected TextMessage"
         , test "BinaryMessage" <|
             \() ->
                 let
                     isBinary msg =
                         case msg of
-                            Connection.BinaryMessage ->
+                            Connection.BinaryMessage _ ->
                                 True
 
                             Connection.TextMessage _ ->
                                 False
                 in
-                isBinary Connection.BinaryMessage
+                isBinary (Connection.BinaryMessage [])
                     |> Expect.equal True
         ]
 
@@ -135,7 +135,7 @@ decodeTests =
                         Expect.fail "Expected Err"
         , test "binary message error" <|
             \() ->
-                case Connection.decodeTextMessage Json.Decode.string Connection.BinaryMessage of
+                case Connection.decodeTextMessage Json.Decode.string (Connection.BinaryMessage []) of
                     Err _ ->
                         Expect.pass
 

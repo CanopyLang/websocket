@@ -43,7 +43,7 @@ update msg model =
         MessageReceived (TextMessage text) ->
             ( { model | messages = text :: model.messages }, Cmd.none )
 
-        MessageReceived BinaryMessage ->
+        MessageReceived (BinaryMessage _) ->
             ( model, Cmd.none )
 ```
 
@@ -63,11 +63,11 @@ The main effect module. Provides subscriptions for receiving messages and comman
 Configuration types and helpers.
 
 - **`Config`** — Connection configuration record (url, protocols, reconnect policy, heartbeat, callbacks).
-- **`MessageEvent`** — `TextMessage String | BinaryMessage` — an incoming WebSocket message.
+- **`MessageEvent`** — `TextMessage String | BinaryMessage (List Int)` — an incoming WebSocket message.
 - **`ReconnectPolicy`** — `NoReconnect | ReconnectWithBackoff BackoffConfig`.
 - **`BackoffConfig`** — Exponential backoff settings (initialDelay, maxDelay, multiplier, maxAttempts).
 - **`Heartbeat`** — Keep-alive ping configuration.
-- **`defaultBackoff`** — Sensible production defaults (1s initial, 30s max, 2x multiplier, unlimited attempts).
+- **`defaultBackoff`** — Sensible production defaults (1s initial, 30s max, 2x multiplier, unlimited attempts by default).
 - **`defaultHeartbeat`** — Default ping configuration (30s interval, "ping" message).
 - **`nextDelay`** — Calculate reconnection delay for a given attempt.
 - **`shouldReconnect`** — Whether to attempt reconnection given policy, close code, and attempt count.

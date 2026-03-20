@@ -102,6 +102,7 @@ recordConstructorTests =
                         Status.toString
                         (\_ -> "msg")
                         False
+                        []
             in
             Expect.equal conn.status Connecting
         , test "Main.Model positional" <| \_ ->
@@ -169,6 +170,8 @@ commandTests =
             expectCmdCreated (WebSocket.sendText "ws://t" "hello")
         , test "sendJson creates a command" <| \_ ->
             expectCmdCreated (WebSocket.sendJson "ws://t" (Encode.int 42))
+        , test "sendBinary creates a command" <| \_ ->
+            expectCmdCreated (WebSocket.sendBinary "ws://t" [ 1, 2, 3 ])
         , test "close creates a command" <| \_ ->
             expectCmdCreated (WebSocket.close "ws://t" NormalClosure "bye")
         , test "cmdMap SendText identity" <| \_ ->
@@ -178,6 +181,13 @@ commandTests =
 
                 _ ->
                     Expect.fail "Expected SendText"
+        , test "cmdMap SendBinary identity" <| \_ ->
+            case WebSocket.cmdMap identity (WebSocket.SendBinary "ws://t" [ 1, 2, 3 ]) of
+                WebSocket.SendBinary url bytes ->
+                    Expect.equal ( url, bytes ) ( "ws://t", [ 1, 2, 3 ] )
+
+                _ ->
+                    Expect.fail "Expected SendBinary"
         , test "cmdMap Close identity" <| \_ ->
             case WebSocket.cmdMap identity (WebSocket.Close "ws://t" 1000 "bye") of
                 WebSocket.Close url code reason ->
@@ -219,6 +229,7 @@ filterHelperTests =
                         Status.toString
                         (\_ -> "msg")
                         False
+                        []
 
                 state = WebSocket.State (Dict.insert "ws://present" conn Dict.empty)
             in
@@ -237,6 +248,7 @@ filterHelperTests =
                         Status.toString
                         (\_ -> "msg")
                         False
+                        []
 
                 state = WebSocket.State (Dict.insert "ws://here" conn Dict.empty)
             in
@@ -281,7 +293,7 @@ decoderTests =
                         TextMessage t ->
                             Expect.equal t "hello"
 
-                        BinaryMessage ->
+                        BinaryMessage _ ->
                             Expect.fail "Expected TextMessage"
 
                 _ ->
@@ -293,12 +305,12 @@ decoderTests =
                         (Json.Decode.field "$" Json.Decode.string
                             |> Json.Decode.andThen WebSocket.decodeSelfMsgByType
                         )
-                        """{"$": "Message", "a": {"$": "BinaryMessage"}}"""
+                        """{"$": "Message", "a": {"$": "BinaryMessage", "a": [1, 2, 3]}}"""
             in
             case result of
                 Ok (WebSocket.WsMessage _ event) ->
                     case event of
-                        BinaryMessage ->
+                        BinaryMessage _ ->
                             Expect.pass
 
                         TextMessage _ ->
@@ -358,10 +370,10 @@ decoderTests =
                         (Json.Decode.field "$" Json.Decode.string
                             |> Json.Decode.andThen WebSocket.decodeMessageType
                         )
-                        """{"$": "BinaryMessage"}"""
+                        """{"$": "BinaryMessage", "a": [1, 2, 3]}"""
             in
             case result of
-                Ok BinaryMessage ->
+                Ok (BinaryMessage _) ->
                     Expect.pass
 
                 _ ->
@@ -413,6 +425,7 @@ heartbeatTests =
                         (\_ -> "status")
                         (\_ -> "msg")
                         False
+                        []
              in
              WebSocket.startHeartbeatIfNeeded conn
                 |> Task.map (\_ -> Expect.pass)
@@ -476,6 +489,7 @@ applyOpenTests =
                         Status.toString
                         (\_ -> "msg")
                         False
+                        []
 
                 state = WebSocket.State (Dict.insert "ws://test" conn Dict.empty)
             in
@@ -525,9 +539,10 @@ applyMessageTests =
                         (\event ->
                             case event of
                                 TextMessage t -> "text:" ++ t
-                                BinaryMessage -> "binary"
+                                BinaryMessage _ -> "binary"
                         )
                         False
+                        []
 
                 state = WebSocket.State (Dict.insert "ws://test" conn Dict.empty)
             in
@@ -551,13 +566,14 @@ applyMessageTests =
                         (\event ->
                             case event of
                                 TextMessage _ -> "text"
-                                BinaryMessage -> "binary"
+                                BinaryMessage _ -> "binary"
                         )
                         False
+                        []
 
                 state = WebSocket.State (Dict.insert "ws://test" conn Dict.empty)
             in
-            case WebSocket.applyMessage "ws://test" BinaryMessage state of
+            case WebSocket.applyMessage "ws://test" (BinaryMessage []) state of
                 Nothing ->
                     Expect.fail "Expected Just"
 
@@ -582,6 +598,7 @@ applyTerminalCloseTests =
                         Status.toString
                         (\_ -> "msg")
                         False
+                        []
 
                 state = WebSocket.State (Dict.insert "ws://test" conn Dict.empty)
 
@@ -612,6 +629,7 @@ applyTerminalCloseTests =
                         Status.toString
                         (\_ -> "msg")
                         False
+                        []
 
                 state = WebSocket.State (Dict.insert "ws://test" conn Dict.empty)
 

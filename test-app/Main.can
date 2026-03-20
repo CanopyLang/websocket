@@ -78,7 +78,7 @@ update msg model =
                         TextMessage t ->
                             t
 
-                        BinaryMessage ->
+                        BinaryMessage _ ->
                             "binary"
             in
             ( { model | messages = msgStr :: model.messages }, Cmd.none )
