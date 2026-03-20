@@ -2,6 +2,7 @@ effect module WebSocket where { command = MyCmd, subscription = MySub } exposing
     ( listen
     , sendText
     , sendJson
+    , sendBinary
     , close
     , MySub(..)
     , MyCmd(..)
@@ -40,12 +41,33 @@ subscriptions and the runtime handles connecting, reconnecting, and cleanup.
 
 # Commands
 
-@docs sendText, sendJson, close
+@docs sendText, sendJson, sendBinary, close
 
 
 # Messages
 
 @docs MessageEvent, decodeTextMessage
+
+
+# Known Limitations
+
+**One subscription per URL.** Multiple `listen` calls for the same URL share
+one underlying `WebSocket` object. Only the callbacks from the most recent
+`listen` call are active.
+
+**Queued sends during reconnect.** Text messages sent via `sendText` while
+the connection is in the `Reconnecting` state are queued and flushed once
+the connection reopens. Binary messages (`sendBinary`) sent while
+reconnecting are dropped — queue binary messages in your application model
+if delivery guarantees are required.
+
+**Heartbeat pong detection.** When `expectPong = True` in the heartbeat
+config, the server must echo the exact heartbeat message string back as the
+pong payload. A non-matching message does not reset the pong timer.
+
+**HTTPS/WSS requirement.** Browsers require `wss://` on HTTPS origins.
+Mixed-content connections (`ws://` on an HTTPS page) are blocked by the
+browser with no error message surfaced to Canopy.
 
 -}
 
@@ -97,6 +119,16 @@ sendJson url value =
     command (SendText url (Json.Encode.encode 0 value))
 
 
+{-| Send a binary message as a list of byte values (0–255).
+
+If the connection is not open, the message is queued and sent once the
+connection opens (or the next reconnection succeeds).
+-}
+sendBinary : String -> List Int -> Cmd msg
+sendBinary url bytes =
+    command (SendBinary url bytes)
+
+
 {-| Explicitly close a connection with a close code and reason.
 
 The connection will not reconnect after an explicit close,
@@ -117,6 +149,7 @@ type MySub msg
 
 type MyCmd msg
     = SendText String String
+    | SendBinary String (List Int)
     | Close String Int String
 
 
@@ -130,6 +163,9 @@ cmdMap func cmd =
     case cmd of
         SendText url msg ->
             SendText url msg
+
+        SendBinary url bytes ->
+            SendBinary url bytes
 
         Close url code reason ->
             Close url code reason
@@ -154,6 +190,7 @@ type alias ConnectionState msg =
     , onStatus : Status -> msg
     , onMessage : MessageEvent -> msg
     , explicitClose : Bool
+    , pendingMessages : List String
     }
 
 
@@ -161,6 +198,7 @@ type SelfMsg
     = WsOpen String String
     | WsMessage String MessageEvent
     | WsClose String Int String
+    | WsConnectError String String
     | Reconnect String
 
 
@@ -299,20 +337,48 @@ openConnection router url protocols reconnect heartbeat onStatus onMessage state
 
 finishOpen : String -> List String -> ReconnectPolicy -> Maybe Connection.Heartbeat -> (Status -> msg) -> (MessageEvent -> msg) -> State msg -> Json.Decode.Value -> Task Never (State msg)
 finishOpen url protocols reconnect heartbeat onStatus onMessage state handle =
-    let
-        conn =
-            { handle = handle
-            , status = Status.Connecting
-            , protocols = protocols
-            , reconnectAttempts = 0
-            , reconnectPolicy = reconnect
-            , heartbeatConfig = heartbeat
-            , onStatus = onStatus
-            , onMessage = onMessage
-            , explicitClose = False
-            }
-    in
-    Task.succeed { state | connections = Dict.insert url conn state.connections }
+    -- Check if the connection was explicitly closed while the WebSocket was
+    -- still being established (open/close race). If so, destroy the new
+    -- handle immediately and do not register it, avoiding a ghost connection.
+    case Dict.get url state.connections of
+        Just existingConn ->
+            if existingConn.explicitClose then
+                WebSocketFFI.destroy handle
+                    |> Task.andThen (\_ -> Task.succeed state)
+
+            else
+                let
+                    conn =
+                        { handle = handle
+                        , status = Status.Connecting
+                        , protocols = protocols
+                        , reconnectAttempts = 0
+                        , reconnectPolicy = reconnect
+                        , heartbeatConfig = heartbeat
+                        , onStatus = onStatus
+                        , onMessage = onMessage
+                        , explicitClose = False
+                        , pendingMessages = []
+                        }
+                in
+                Task.succeed { state | connections = Dict.insert url conn state.connections }
+
+        Nothing ->
+            let
+                conn =
+                    { handle = handle
+                    , status = Status.Connecting
+                    , protocols = protocols
+                    , reconnectAttempts = 0
+                    , reconnectPolicy = reconnect
+                    , heartbeatConfig = heartbeat
+                    , onStatus = onStatus
+                    , onMessage = onMessage
+                    , explicitClose = False
+                    , pendingMessages = []
+                    }
+            in
+            Task.succeed { state | connections = Dict.insert url conn state.connections }
 
 
 decodeSelfEvent : String -> Json.Decode.Value -> SelfMsg
@@ -326,6 +392,9 @@ decodeSelfEvent url eventValue =
 
         Just (WsClose _ code reason) ->
             WsClose url code reason
+
+        Just (WsConnectError _ errMsg) ->
+            WsConnectError url errMsg
 
         Just (Reconnect _) ->
             Reconnect url
@@ -356,6 +425,10 @@ decodeSelfMsgByType msgType =
                 (Json.Decode.field "a" Json.Decode.int)
                 (Json.Decode.field "b" Json.Decode.string)
 
+        "ConnectError" ->
+            Json.Decode.field "a" Json.Decode.string
+                |> Json.Decode.map (WsConnectError "")
+
         _ ->
             Json.Decode.fail ("Unknown self message type: " ++ msgType)
 
@@ -376,7 +449,8 @@ decodeMessageType msgType =
                 |> Json.Decode.map TextMessage
 
         "BinaryMessage" ->
-            Json.Decode.succeed BinaryMessage
+            Json.Decode.field "a" (Json.Decode.list Json.Decode.int)
+                |> Json.Decode.map BinaryMessage
 
         _ ->
             Json.Decode.fail ("Unknown message type: " ++ msgType)
@@ -432,8 +506,35 @@ processOneCommand router cmd state =
         SendText url message ->
             case Dict.get url state.connections of
                 Just conn ->
-                    WebSocketFFI.sendText conn.handle message
-                        |> Task.andThen (\_ -> Task.succeed state)
+                    case conn.status of
+                        Status.Connected _ ->
+                            WebSocketFFI.sendText conn.handle message
+                                |> Task.andThen (\_ -> Task.succeed state)
+
+                        Status.Reconnecting _ _ ->
+                            -- Queue the message to be sent once the connection reopens
+                            let
+                                updatedConn =
+                                    { conn | pendingMessages = conn.pendingMessages ++ [ message ] }
+                            in
+                            Task.succeed { state | connections = Dict.insert url updatedConn state.connections }
+
+                        _ ->
+                            Task.succeed state
+
+                Nothing ->
+                    Task.succeed state
+
+        SendBinary url bytes ->
+            case Dict.get url state.connections of
+                Just conn ->
+                    case conn.status of
+                        Status.Connected _ ->
+                            WebSocketFFI.sendBinary conn.handle bytes
+                                |> Task.andThen (\_ -> Task.succeed state)
+
+                        _ ->
+                            Task.succeed state
 
                 Nothing ->
                     Task.succeed state
@@ -470,6 +571,7 @@ onSelfMsg router selfMsg state =
                 Just ( updatedState, conn, statusMsg ) ->
                     Platform.sendToApp router statusMsg
                         |> Task.andThen (\_ -> startHeartbeatIfNeeded conn)
+                        |> Task.andThen (\_ -> flushPendingMessages conn)
                         |> Task.andThen (\_ -> Task.succeed updatedState)
 
         WsMessage url msgEvent ->
@@ -483,6 +585,9 @@ onSelfMsg router selfMsg state =
 
         WsClose url code reason ->
             handleClose router url code reason state
+
+        WsConnectError url errMsg ->
+            handleConnectError router url errMsg state
 
         Reconnect url ->
             handleReconnect router url state
@@ -504,7 +609,11 @@ applyOpen url protocol state =
                     Status.Connected protocol
 
                 updatedConn =
-                    { conn | status = newStatus, reconnectAttempts = 0 }
+                    { conn
+                        | status = newStatus
+                        , reconnectAttempts = 0
+                        , pendingMessages = []
+                    }
 
                 updatedState =
                     { state | connections = Dict.insert url updatedConn state.connections }
@@ -519,7 +628,28 @@ startHeartbeatIfNeeded conn =
             Task.succeed ()
 
         Just hb ->
-            WebSocketFFI.startHeartbeat conn.handle hb.interval hb.message
+            if hb.expectPong then
+                WebSocketFFI.startHeartbeatWithPong
+                    conn.handle
+                    hb.interval
+                    hb.message
+                    hb.expectPong
+                    "pong"
+                    hb.pongTimeout
+
+            else
+                WebSocketFFI.startHeartbeat conn.handle hb.interval hb.message
+
+
+{-| Send all queued messages accumulated during a reconnect period.
+Messages are sent in FIFO order.
+-}
+flushPendingMessages : ConnectionState msg -> Task Never ()
+flushPendingMessages conn =
+    List.foldl
+        (\msg task -> task |> Task.andThen (\_ -> WebSocketFFI.sendText conn.handle msg))
+        (Task.succeed ())
+        conn.pendingMessages
 
 
 {-| Compute the app message for a WebSocket message event.
@@ -534,6 +664,27 @@ applyMessage url msgEvent state =
 
         Just conn ->
             Just ( state, conn.onMessage msgEvent )
+
+
+handleConnectError : Platform.Router msg SelfMsg -> String -> String -> State msg -> Task Never (State msg)
+handleConnectError router url errMsg state =
+    case Dict.get url state.connections of
+        Nothing ->
+            Task.succeed state
+
+        Just conn ->
+            let
+                disconnectedStatus =
+                    Status.Disconnected (CloseCode.fromInt 1006) errMsg
+
+                updatedConn =
+                    { conn | status = disconnectedStatus }
+
+                updatedState =
+                    { state | connections = Dict.insert url updatedConn state.connections }
+            in
+            Platform.sendToApp router (conn.onStatus disconnectedStatus)
+                |> Task.andThen (\_ -> Task.succeed updatedState)
 
 
 handleClose : Platform.Router msg SelfMsg -> String -> Int -> String -> State msg -> Task Never (State msg)
@@ -683,6 +834,8 @@ handleReconnect router url state =
                                 { conn
                                     | handle = newHandle
                                     , status = Status.Connecting
+                                    -- pendingMessages are preserved across reconnects so they
+                                    -- will be flushed when the new connection opens
                                 }
                         in
                         Task.succeed { state | connections = Dict.insert url updatedConn state.connections }

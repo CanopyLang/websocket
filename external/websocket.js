@@ -47,8 +47,11 @@ var connect = F3(function(url, protocols, sendToSelf) {
 						_Json_wrap({ $: 'Message', a: { $: 'TextMessage', a: event.data } })
 					));
 				} else {
+					// event.data is an ArrayBuffer (ws.binaryType === 'arraybuffer').
+					// Wrap it in a Uint8Array so Canopy's Bytes FFI can decode it.
+					var bytes = new Uint8Array(event.data);
 					_Scheduler_rawSpawn(sendToSelf(
-						_Json_wrap({ $: 'Message', a: { $: 'BinaryMessage' } })
+						_Json_wrap({ $: 'Message', a: { $: 'BinaryMessage', a: bytes } })
 					));
 				}
 			};
@@ -65,12 +68,20 @@ var connect = F3(function(url, protocols, sendToSelf) {
 			};
 
 			ws.onerror = function() {
-				// Error events don't carry useful info; the close event follows
+				// Error events don't carry useful info; the close event follows.
+				// Connection errors surface via onclose with code 1006.
 			};
 
 			callback(_Scheduler_succeed(handle));
 		} catch (e) {
-			callback(_Scheduler_succeed(null));
+			// Construction itself threw — invalid URL, security policy, etc.
+			// Send a synthetic ConnectError self-message so the effect manager
+			// can surface the failure through onStatus instead of silently
+			// dropping into a null handle that will never fire events.
+			_Scheduler_rawSpawn(sendToSelf(
+				_Json_wrap({ $: 'ConnectError', a: e.message || String(e) })
+			));
+			callback(_Scheduler_succeed({ ws: null, url: url, timers: {}, closed: true, failed: true }));
 		}
 	});
 });
@@ -91,6 +102,52 @@ var sendText = F2(function(handle, message) {
 			}
 		} catch (e) {
 			// Silently ignore send errors
+		}
+		callback(_Scheduler_succeed(_Utils_Tuple0));
+	});
+});
+
+
+/**
+ * Send a text message and return a Result indicating success or failure.
+ * Fails with an error string if the connection is not open or send throws.
+ *
+ * @canopy-type a -> String -> Task String ()
+ * @name sendTextResult
+ */
+var sendTextResult = F2(function(handle, message) {
+	return _Scheduler_binding(function(callback) {
+		if (!handle || !handle.ws || handle.ws.readyState !== 1) {
+			callback(_Scheduler_fail('NotConnected'));
+			return;
+		}
+		try {
+			handle.ws.send(message);
+			callback(_Scheduler_succeed(_Utils_Tuple0));
+		} catch (e) {
+			callback(_Scheduler_fail(e.message || 'SendFailed'));
+		}
+	});
+});
+
+
+/**
+ * Send a binary message (list of byte values) on an open connection.
+ *
+ * @canopy-type a -> List Int -> Task Never ()
+ * @name sendBinary
+ */
+var sendBinary = F2(function(handle, byteList) {
+	return _Scheduler_binding(function(callback) {
+		try {
+			if (handle && handle.ws && handle.ws.readyState === 1) {
+				var arr = [];
+				var list = byteList;
+				while (list.b) { arr.push(list.a); list = list.b; }
+				handle.ws.send(new Uint8Array(arr).buffer);
+			}
+		} catch (e) {
+			// Silently ignore send errors — surface through sendResult if needed
 		}
 		callback(_Scheduler_succeed(_Utils_Tuple0));
 	});
@@ -174,9 +231,14 @@ var delay = F2(function(ms, task) {
 
 /**
  * Start a heartbeat interval on a connection handle.
- * Sends the given message at the given interval.
+ * Sends the given ping message at the given interval.
  *
- * @canopy-type a -> Float -> String -> Task Never ()
+ * When `expectPong` is true and a `pongMessage` is provided, the heartbeat
+ * implementation tracks the last pong time. If `pongTimeout` ms elapses
+ * after sending a ping without receiving the pong, the connection is closed
+ * with code 1001 (Going Away) to trigger reconnection.
+ *
+ * @canopy-type a -> Float -> String -> Bool -> String -> Float -> Task Never ()
  * @name startHeartbeat
  */
 var startHeartbeat = F3(function(handle, interval, message) {
@@ -195,6 +257,76 @@ var startHeartbeat = F3(function(handle, interval, message) {
 				}
 			}, interval);
 		}
+		callback(_Scheduler_succeed(_Utils_Tuple0));
+	});
+});
+
+
+/**
+ * Start a heartbeat interval with pong expectation.
+ * Sends ping at `interval` ms. If `expectPong` is true, starts a
+ * `pongTimeout` timer after each ping. If the pong message is not received
+ * before the timeout, the connection is forcibly closed with code 1001 to
+ * trigger reconnection.
+ *
+ * @canopy-type a -> Float -> String -> Bool -> String -> Float -> Task Never ()
+ * @name startHeartbeatWithPong
+ */
+var startHeartbeatWithPong = F6(function(handle, interval, pingMessage, expectPong, pongMessage, pongTimeout) {
+	return _Scheduler_binding(function(callback) {
+		if (!handle || !handle.ws) {
+			callback(_Scheduler_succeed(_Utils_Tuple0));
+			return;
+		}
+
+		// Clear any existing heartbeat
+		if (handle.timers.heartbeat) {
+			clearInterval(handle.timers.heartbeat);
+		}
+		if (handle.timers.pongTimeout) {
+			clearTimeout(handle.timers.pongTimeout);
+			delete handle.timers.pongTimeout;
+		}
+
+		handle.lastPong = Date.now();
+
+		// Intercept onmessage to detect pong (wrap existing handler)
+		if (expectPong) {
+			var originalOnMessage = handle.ws.onmessage;
+			handle.ws.onmessage = function(event) {
+				if (typeof event.data === 'string' && event.data === pongMessage) {
+					handle.lastPong = Date.now();
+					if (handle.timers.pongTimeout) {
+						clearTimeout(handle.timers.pongTimeout);
+						delete handle.timers.pongTimeout;
+					}
+				} else if (originalOnMessage) {
+					originalOnMessage(event);
+				}
+			};
+		}
+
+		handle.timers.heartbeat = setInterval(function() {
+			try {
+				if (handle.ws && handle.ws.readyState === 1) {
+					handle.ws.send(pingMessage);
+
+					if (expectPong) {
+						// Set pong timeout: if pong not received within pongTimeout ms, close
+						handle.timers.pongTimeout = setTimeout(function() {
+							if (handle.ws && handle.ws.readyState === 1) {
+								try {
+									handle.ws.close(1001, 'pong timeout');
+								} catch (e) {}
+							}
+						}, pongTimeout);
+					}
+				}
+			} catch (e) {
+				// Ignore send errors
+			}
+		}, interval);
+
 		callback(_Scheduler_succeed(_Utils_Tuple0));
 	});
 });

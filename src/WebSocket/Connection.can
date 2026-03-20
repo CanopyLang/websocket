@@ -9,6 +9,7 @@ module WebSocket.Connection exposing
     , nextDelay
     , shouldReconnect
     , decodeTextMessage
+    , nextDelayWithJitter
     )
 
 
@@ -30,7 +31,7 @@ and heartbeat (keep-alive) settings.
 
 # Helpers
 
-@docs nextDelay, shouldReconnect
+@docs nextDelay, nextDelayWithJitter, shouldReconnect
 
 -}
 
@@ -59,10 +60,13 @@ type alias Config msg =
 
 
 {-| An incoming WebSocket message.
+
+`BinaryMessage` carries the raw bytes from the server. Use the `bytes`
+package to decode the payload.
 -}
 type MessageEvent
     = TextMessage String
-    | BinaryMessage
+    | BinaryMessage (List Int)
 
 
 {-| Reconnection policy after unexpected disconnection.
@@ -106,10 +110,13 @@ type alias Heartbeat =
 
 {-| Default backoff configuration with sensible production values.
 
+Limits to 10 attempts to avoid indefinite background reconnection.
+Use `{ defaultBackoff | maxAttempts = Nothing }` for unlimited retries.
+
     { initialDelay = 1000
     , maxDelay = 30000
     , multiplier = 2.0
-    , maxAttempts = Nothing
+    , maxAttempts = Just 10
     }
 -}
 defaultBackoff : BackoffConfig
@@ -117,7 +124,7 @@ defaultBackoff =
     { initialDelay = 1000
     , maxDelay = 30000
     , multiplier = 2.0
-    , maxAttempts = Nothing
+    , maxAttempts = Just 10
     }
 
 
@@ -145,6 +152,7 @@ defaultHeartbeat =
 {-| Calculate the next reconnection delay based on the current attempt number.
 
 Uses exponential backoff: `min(maxDelay, initialDelay * multiplier ^ attempt)`.
+No jitter is applied; use `nextDelayWithJitter` to spread reconnections.
 -}
 nextDelay : BackoffConfig -> Int -> Float
 nextDelay config attempt =
@@ -153,6 +161,29 @@ nextDelay config attempt =
             config.initialDelay * (config.multiplier ^ toFloat attempt)
     in
     min config.maxDelay delay
+
+
+{-| Calculate the next reconnection delay with ±10% jitter to prevent
+thundering herd when many clients reconnect simultaneously.
+
+The `seed` parameter is a pseudo-random float in [0, 1) used to compute
+jitter. Callers should pass a value derived from the current timestamp
+modulo some prime, e.g. `modBy 1000 (Time.posixToMillis now) / 1000`.
+-}
+nextDelayWithJitter : BackoffConfig -> Int -> Float -> Float
+nextDelayWithJitter config attempt seed =
+    let
+        base =
+            config.initialDelay * (config.multiplier ^ toFloat attempt)
+
+        capped =
+            min config.maxDelay base
+
+        -- Jitter: ±10% of the base delay. `seed` in [0,1) maps to [-0.1, +0.1]
+        jitter =
+            capped * 0.2 * (seed - 0.5)
+    in
+    max 0 (capped + jitter)
 
 
 {-| Whether reconnection should be attempted given the policy, close code,
@@ -192,5 +223,5 @@ decodeTextMessage decoder event =
             Json.Decode.decodeString decoder text
                 |> Result.mapError Json.Decode.errorToString
 
-        BinaryMessage ->
+        BinaryMessage _ ->
             Err "Cannot decode binary message as JSON"
