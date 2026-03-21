@@ -14,10 +14,15 @@
  * Returns a Task that succeeds with a connection handle.
  * The handle is an opaque JS object with {ws, url, timers}.
  *
- * @canopy-type String -> List String -> (Json.Decode.Value -> a) -> b
+ * `connectionTimeoutMs` — if > 0, a timer fires this many ms after the
+ * WebSocket constructor returns. If the connection has not opened by then,
+ * the socket is force-closed and a ConnectError self-message is sent.
+ * Pass 0 for no timeout.
+ *
+ * @canopy-type String -> List String -> (Json.Decode.Value -> a) -> Float -> b
  * @name connect
  */
-var connect = F3(function(url, protocols, sendToSelf) {
+var connect = F4(function(url, protocols, sendToSelf, connectionTimeoutMs) {
 	return _Scheduler_binding(function(callback) {
 		try {
 			var protocolArray = _List_toArray(protocols);
@@ -34,7 +39,29 @@ var connect = F3(function(url, protocols, sendToSelf) {
 				closed: false
 			};
 
+			// Install connection handshake timeout. If the server accepts TCP but
+			// never completes the WebSocket upgrade, this prevents hanging forever.
+			if (connectionTimeoutMs > 0) {
+				handle.timers.connectTimeout = setTimeout(function() {
+					if (!handle.closed) {
+						handle.closed = true;
+						ws.onopen = null;
+						ws.onclose = null;
+						ws.onerror = null;
+						try { ws.close(); } catch(e) {}
+						_Scheduler_rawSpawn(sendToSelf(
+							_Json_wrap({ $: 'ConnectError', a: 'connection timeout' })
+						));
+					}
+				}, connectionTimeoutMs);
+			}
+
 			ws.onopen = function() {
+				// Cancel the handshake timeout — connection succeeded.
+				if (handle.timers.connectTimeout) {
+					clearTimeout(handle.timers.connectTimeout);
+					delete handle.timers.connectTimeout;
+				}
 				var protocol = ws.protocol || '';
 				_Scheduler_rawSpawn(sendToSelf(
 					_Json_wrap({ $: 'Open', a: protocol })
@@ -112,6 +139,10 @@ var sendText = F2(function(handle, message) {
 /**
  * Send a binary message (list of byte values) on an open connection.
  *
+ * All byte values must be in [0, 255]. If any value is out of range the
+ * entire message is dropped silently — `new Uint8Array` would otherwise
+ * truncate out-of-range values (e.g. 256 → 0), causing silent corruption.
+ *
  * @canopy-type a -> List Int -> Task Never ()
  * @name sendBinary
  */
@@ -122,6 +153,13 @@ var sendBinary = F2(function(handle, byteList) {
 				var arr = [];
 				var list = byteList;
 				while (list.b) { arr.push(list.a); list = list.b; }
+				// Validate byte range before sending to prevent silent truncation.
+				for (var i = 0; i < arr.length; i++) {
+					if (arr[i] < 0 || arr[i] > 255) {
+						callback(_Scheduler_succeed(_Utils_Tuple0));
+						return;
+					}
+				}
 				handle.ws.send(new Uint8Array(arr).buffer);
 			}
 		} catch (e) {
@@ -268,8 +306,12 @@ var startHeartbeatWithPong = F6(function(handle, interval, pingMessage, expectPo
 
 		handle.lastPong = Date.now();
 
-		// Intercept onmessage to detect pong (wrap existing handler)
-		if (expectPong) {
+		// Only install the onmessage wrapper once per handle. If onEffects fires
+		// again with the same subscription (e.g. after a re-render), installing
+		// the wrapper a second time would nest it — pong detection would fire
+		// twice per message and the wrapping would grow unboundedly.
+		if (expectPong && !handle.timers.pongInstalled) {
+			handle.timers.pongInstalled = true;
 			var originalOnMessage = handle.ws.onmessage;
 			handle.ws.onmessage = function(event) {
 				if (typeof event.data === 'string' && event.data === pongMessage) {
@@ -327,6 +369,24 @@ var stopHeartbeat = function(handle) {
 			delete handle.timers.pongTimeout;
 		}
 		callback(_Scheduler_succeed(_Utils_Tuple0));
+	});
+};
+
+
+/**
+ * Generate a uniformly-distributed random float in [0, 1).
+ *
+ * Uses Math.random() which is independent of wall-clock time, giving genuine
+ * per-client spread even when many clients reconnect simultaneously after a
+ * server restart (where all clocks are synchronized and a clock-derived seed
+ * would collapse jitter to near zero across the fleet).
+ *
+ * @canopy-type () -> Task Never Float
+ * @name randomFloat
+ */
+var randomFloat = function(_unit) {
+	return _Scheduler_binding(function(callback) {
+		callback(_Scheduler_succeed(Math.random()));
 	});
 };
 

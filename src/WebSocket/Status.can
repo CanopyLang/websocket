@@ -46,16 +46,18 @@ reconnection tracking.
 - `Connected` - Connection is open. String is the negotiated sub-protocol (empty if none)
 - `Disconnecting` - Close handshake in progress
 - `Disconnected` - Connection is closed. Carries close code and reason string
-- `Reconnecting` - Reconnection in progress. Int is attempt number, Float is next retry delay in ms
+- `Reconnecting` - Reconnection in progress. Int is attempt number, Float is next retry delay in ms, second Int is POSIX ms at disconnect (for "reconnecting for Xs" UI)
 - `ReconnectFailed` - All reconnection attempts exhausted
+- `QueueOverflow` - A queued message was dropped because the pending queue reached its 100-message cap. Use this to implement backpressure in the UI.
 -}
 type Status
     = Connecting
     | Connected String
     | Disconnecting
     | Disconnected CloseCode String
-    | Reconnecting Int Float
+    | Reconnecting Int Float Int
     | ReconnectFailed
+    | QueueOverflow
 
 
 
@@ -84,7 +86,7 @@ isConnecting status =
         Connecting ->
             True
 
-        Reconnecting _ _ ->
+        Reconnecting _ _ _ ->
             True
 
         _ ->
@@ -142,7 +144,7 @@ toString status =
             else
                 base ++ " - " ++ reason
 
-        Reconnecting attempt delay ->
+        Reconnecting attempt delay _ ->
             "Reconnecting (attempt "
                 ++ String.fromInt attempt
                 ++ ", next retry in "
@@ -151,3 +153,6 @@ toString status =
 
         ReconnectFailed ->
             "Reconnect Failed"
+
+        QueueOverflow ->
+            "Queue Overflow"

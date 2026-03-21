@@ -17,6 +17,7 @@ tests : Test
 tests =
     describe "Connection"
         [ backoffTests
+        , jitterTests
         , heartbeatTests
         , reconnectTests
         , messageTests
@@ -48,6 +49,54 @@ backoffTests =
             \() -> Connection.defaultBackoff.multiplier |> Expect.equal 2.0
         , test "defaultBackoff maxAttempts" <|
             \() -> Connection.defaultBackoff.maxAttempts |> Expect.equal Nothing
+        , test "defaultBackoff minUptime" <|
+            \() -> Connection.defaultBackoff.minUptime |> Expect.equal 5000
+        ]
+
+
+jitterTests : Test
+jitterTests =
+    describe "nextDelayWithJitter"
+        [ test "seed 0.5 produces no jitter" <|
+            \() ->
+                -- seed=0.5 → jitter = capped * 0.5 * 0.0 = 0
+                Connection.nextDelayWithJitter Connection.defaultBackoff 0 0.5
+                    |> Expect.equal 1000
+        , test "seed 0.0 produces negative jitter (-25%)" <|
+            \() ->
+                -- seed=0.0 → jitter = 1000 * 0.5 * -0.5 = -250
+                Connection.nextDelayWithJitter Connection.defaultBackoff 0 0.0
+                    |> Expect.equal 750
+        , test "seed 1.0 produces positive jitter (+25%)" <|
+            \() ->
+                -- seed=1.0 → jitter = 1000 * 0.5 * 0.5 = 250
+                Connection.nextDelayWithJitter Connection.defaultBackoff 0 1.0
+                    |> Expect.equal 1250
+        , test "jitter is proportional to capped delay" <|
+            \() ->
+                -- attempt 5 → base=32000 capped=30000; seed=0.0 → jitter=-7500
+                Connection.nextDelayWithJitter Connection.defaultBackoff 5 0.0
+                    |> Expect.equal 22500
+        , test "capped delay with positive jitter" <|
+            \() ->
+                -- attempt 5 → capped=30000; seed=1.0 → jitter=+7500
+                Connection.nextDelayWithJitter Connection.defaultBackoff 5 1.0
+                    |> Expect.equal 37500
+        , test "result never goes below zero" <|
+            \() ->
+                -- Force zero result: initialDelay=0, maxDelay=0 → capped=0 → jitter=0 → 0
+                let
+                    tinyBackoff =
+                        { initialDelay = 0
+                        , maxDelay = 0
+                        , multiplier = 2.0
+                        , maxAttempts = Nothing
+                        , minUptime = 5000
+                        }
+                in
+                Connection.nextDelayWithJitter tinyBackoff 0 0.0
+                    |> (\d -> d >= 0)
+                    |> Expect.equal True
         ]
 
 
@@ -155,6 +204,7 @@ maxAttemptsTests =
                         , maxDelay = 30000
                         , multiplier = 2.0
                         , maxAttempts = Just 3
+                        , minUptime = 5000
                         }
                 in
                 Connection.shouldReconnect (ReconnectWithBackoff backoff) AbnormalClosure 3
@@ -167,6 +217,7 @@ maxAttemptsTests =
                         , maxDelay = 30000
                         , multiplier = 2.0
                         , maxAttempts = Just 3
+                        , minUptime = 5000
                         }
                 in
                 Connection.shouldReconnect (ReconnectWithBackoff backoff) AbnormalClosure 2

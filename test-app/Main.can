@@ -101,12 +101,14 @@ subscriptions model =
             , maxDelay = 500
             , multiplier = 2.0
             , maxAttempts = Just 2
+            , minUptime = 5000
             }
 
         heartbeat =
             { interval = 5000
             , message = "ping"
             , expectPong = False
+            , pongMessage = "pong"
             , pongTimeout = 3000
             }
     in
@@ -116,6 +118,7 @@ subscriptions model =
             , protocols = []
             , reconnect = ReconnectWithBackoff backoff
             , heartbeat = Just heartbeat
+            , connectionTimeout = Nothing
             , onStatus = WsStatus
             , onMessage = WsMessage
             }
@@ -127,6 +130,7 @@ subscriptions model =
                 , protocols = [ "chat" ]
                 , reconnect = ReconnectWithBackoff backoff
                 , heartbeat = Just heartbeat
+                , connectionTimeout = Nothing
                 , onStatus = WsStatus
                 , onMessage = WsMessage
                 }
@@ -135,6 +139,7 @@ subscriptions model =
                 , protocols = []
                 , reconnect = NoReconnect
                 , heartbeat = Nothing
+                , connectionTimeout = Nothing
                 , onStatus = WsStatus2
                 , onMessage = WsMessage2
                 }

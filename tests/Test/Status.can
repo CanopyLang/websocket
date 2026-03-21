@@ -36,9 +36,11 @@ toStringTests =
         , test "Disconnected with reason" <|
             \() -> Status.toString (Disconnected GoingAway "shutdown") |> Expect.equal "Disconnected: Going Away (1001) - shutdown"
         , test "Reconnecting" <|
-            \() -> Status.toString (Reconnecting 3 4000) |> Expect.equal "Reconnecting (attempt 3, next retry in 4000ms)"
+            \() -> Status.toString (Reconnecting 3 4000 0) |> Expect.equal "Reconnecting (attempt 3, next retry in 4000ms)"
         , test "ReconnectFailed" <|
             \() -> Status.toString ReconnectFailed |> Expect.equal "Reconnect Failed"
+        , test "QueueOverflow" <|
+            \() -> Status.toString QueueOverflow |> Expect.equal "Queue Overflow"
         ]
 
 
@@ -54,9 +56,13 @@ queryTests =
         , test "isConnecting Connecting" <|
             \() -> Status.isConnecting Connecting |> Expect.equal True
         , test "isConnecting Reconnecting" <|
-            \() -> Status.isConnecting (Reconnecting 2 2000) |> Expect.equal True
+            \() -> Status.isConnecting (Reconnecting 2 2000 0) |> Expect.equal True
         , test "isConnecting Connected" <|
             \() -> Status.isConnecting (Connected "") |> Expect.equal False
+        , test "isConnecting QueueOverflow" <|
+            \() -> Status.isConnecting QueueOverflow |> Expect.equal False
+        , test "isConnected QueueOverflow" <|
+            \() -> Status.isConnected QueueOverflow |> Expect.equal False
         , test "isTerminal Failed" <|
             \() -> Status.isTerminal ReconnectFailed |> Expect.equal True
         , test "isTerminal Normal" <|
@@ -65,4 +71,6 @@ queryTests =
             \() -> Status.isTerminal (Disconnected AbnormalClosure "") |> Expect.equal False
         , test "isTerminal Connected" <|
             \() -> Status.isTerminal (Connected "") |> Expect.equal False
+        , test "isTerminal QueueOverflow" <|
+            \() -> Status.isTerminal QueueOverflow |> Expect.equal False
         ]

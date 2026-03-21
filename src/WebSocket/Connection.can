@@ -48,12 +48,18 @@ import WebSocket.Status exposing (Status)
 {-| Configuration for a WebSocket connection.
 
 The `url` field is also used as the connection identifier.
+
+`connectionTimeout` is how long in milliseconds to wait for the WebSocket
+handshake to complete after TCP connects. `Nothing` means no timeout.
+Set this when connecting to servers that may accept TCP but stall on the
+WebSocket upgrade (e.g. misconfigured proxies, overloaded backends).
 -}
 type alias Config msg =
     { url : String
     , protocols : List String
     , reconnect : ReconnectPolicy
     , heartbeat : Maybe Heartbeat
+    , connectionTimeout : Maybe Float
     , onStatus : Status -> msg
     , onMessage : MessageEvent -> msg
     }
@@ -82,12 +88,14 @@ type ReconnectPolicy
 - `maxDelay` - Maximum delay in milliseconds (backoff caps here)
 - `multiplier` - Factor applied to delay after each failed attempt
 - `maxAttempts` - Maximum attempts before giving up. Nothing means unlimited
+- `minUptime` - Milliseconds a connection must stay open before `reconnectAttempts` is reset to 0. Prevents a flapping server from resetting the backoff counter on every brief reconnect, which would cause a thundering herd of clients retrying at minimum delay.
 -}
 type alias BackoffConfig =
     { initialDelay : Float
     , maxDelay : Float
     , multiplier : Float
     , maxAttempts : Maybe Int
+    , minUptime : Float
     }
 
 
@@ -124,6 +132,7 @@ to cap retries and prevent indefinite background reconnection.
     , maxDelay = 30000
     , multiplier = 2.0
     , maxAttempts = Nothing
+    , minUptime = 5000
     }
 -}
 defaultBackoff : BackoffConfig
@@ -132,6 +141,7 @@ defaultBackoff =
     , maxDelay = 30000
     , multiplier = 2.0
     , maxAttempts = Nothing
+    , minUptime = 5000
     }
 
 
@@ -172,12 +182,13 @@ nextDelay config attempt =
     min config.maxDelay delay
 
 
-{-| Calculate the next reconnection delay with ±10% jitter to prevent
+{-| Calculate the next reconnection delay with ±25% jitter to prevent
 thundering herd when many clients reconnect simultaneously.
 
-The `seed` parameter is a pseudo-random float in [0, 1) used to compute
-jitter. Callers should pass a value derived from the current timestamp
-modulo some prime, e.g. `modBy 1000 (Time.posixToMillis now) / 1000`.
+The `seed` parameter is a uniformly-distributed random float in [0, 1).
+Use `Math.random()` via FFI rather than a clock-derived value — clients
+that all disconnect at the same instant share synchronized clocks, so a
+clock seed collapses jitter to near zero for the entire fleet.
 -}
 nextDelayWithJitter : BackoffConfig -> Int -> Float -> Float
 nextDelayWithJitter config attempt seed =
@@ -188,9 +199,9 @@ nextDelayWithJitter config attempt seed =
         capped =
             min config.maxDelay base
 
-        -- Jitter: ±10% of the base delay. `seed` in [0,1) maps to [-0.1, +0.1]
+        -- Jitter: ±25% of the base delay. `seed` in [0,1) maps to [-0.25, +0.25]
         jitter =
-            capped * 0.2 * (seed - 0.5)
+            capped * 0.5 * (seed - 0.5)
     in
     max 0 (capped + jitter)
 
