@@ -38,6 +38,9 @@ main =
         , applyOpenTests
         , applyMessageTests
         , applyTerminalCloseTests
+        , applyConnectErrorTests
+        , finishOpenTests
+        , collectSubsTests
         , queueTests
         ]
 
@@ -432,6 +435,60 @@ heartbeatTests =
                 |> Task.map (\_ -> Expect.pass)
                 |> Task.mapError never
             )
+        , asyncTest "with expectPong=False heartbeat config succeeds"
+            (let
+                heartbeat =
+                    { interval = 1000
+                    , message = "ping"
+                    , expectPong = False
+                    , pongMessage = "pong"
+                    , pongTimeout = 500
+                    }
+
+                conn =
+                    WebSocket.ConnectionState
+                        Encode.null
+                        (Connected "")
+                        []
+                        0
+                        NoReconnect
+                        (Just heartbeat)
+                        (\_ -> "status")
+                        (\_ -> "msg")
+                        False
+                        []
+             in
+             WebSocket.startHeartbeatIfNeeded conn
+                |> Task.map (\_ -> Expect.pass)
+                |> Task.mapError never
+            )
+        , asyncTest "with expectPong=True heartbeat config succeeds"
+            (let
+                heartbeat =
+                    { interval = 1000
+                    , message = "ping"
+                    , expectPong = True
+                    , pongMessage = "pong"
+                    , pongTimeout = 500
+                    }
+
+                conn =
+                    WebSocket.ConnectionState
+                        Encode.null
+                        (Connected "")
+                        []
+                        0
+                        NoReconnect
+                        (Just heartbeat)
+                        (\_ -> "status")
+                        (\_ -> "msg")
+                        False
+                        []
+             in
+             WebSocket.startHeartbeatIfNeeded conn
+                |> Task.map (\_ -> Expect.pass)
+                |> Task.mapError never
+            )
         ]
 
 
@@ -645,6 +702,225 @@ applyTerminalCloseTests =
 
                 Just c ->
                     Expect.equal ( exhausted, c.status ) ( True, ReconnectFailed )
+        ]
+
+
+applyConnectErrorTests : Test
+applyConnectErrorTests =
+    describe "applyConnectError"
+        [ test "returns Nothing when URL not in connections" <| \_ ->
+            let
+                state = WebSocket.State Dict.empty
+            in
+            case WebSocket.applyConnectError "ws://missing" "refused" state of
+                Nothing ->
+                    Expect.pass
+
+                Just _ ->
+                    Expect.fail "Expected Nothing"
+        , test "NoReconnect policy produces shouldRetry=False" <| \_ ->
+            let
+                conn =
+                    WebSocket.ConnectionState
+                        Encode.null
+                        Connecting
+                        []
+                        0
+                        NoReconnect
+                        Nothing
+                        Status.toString
+                        (\_ -> "msg")
+                        False
+                        []
+
+                state = WebSocket.State (Dict.insert "ws://test" conn Dict.empty)
+            in
+            case WebSocket.applyConnectError "ws://test" "refused" state of
+                Nothing ->
+                    Expect.fail "Expected Just"
+
+                Just result ->
+                    Expect.equal result.shouldRetry False
+        , test "ReconnectWithBackoff produces shouldRetry=True when attempts not exhausted" <| \_ ->
+            let
+                backoff =
+                    { initialDelay = 100, maxDelay = 500, multiplier = 2.0, maxAttempts = Just 5 }
+
+                conn =
+                    WebSocket.ConnectionState
+                        Encode.null
+                        Connecting
+                        []
+                        0
+                        (ReconnectWithBackoff backoff)
+                        Nothing
+                        Status.toString
+                        (\_ -> "msg")
+                        False
+                        []
+
+                state = WebSocket.State (Dict.insert "ws://test" conn Dict.empty)
+            in
+            case WebSocket.applyConnectError "ws://test" "refused" state of
+                Nothing ->
+                    Expect.fail "Expected Just"
+
+                Just result ->
+                    Expect.equal result.shouldRetry True
+        , test "explicitClose=True overrides reconnect policy" <| \_ ->
+            let
+                backoff =
+                    { initialDelay = 100, maxDelay = 500, multiplier = 2.0, maxAttempts = Just 5 }
+
+                conn =
+                    WebSocket.ConnectionState
+                        Encode.null
+                        Connecting
+                        []
+                        0
+                        (ReconnectWithBackoff backoff)
+                        Nothing
+                        Status.toString
+                        (\_ -> "msg")
+                        True
+                        []
+
+                state = WebSocket.State (Dict.insert "ws://test" conn Dict.empty)
+            in
+            case WebSocket.applyConnectError "ws://test" "refused" state of
+                Nothing ->
+                    Expect.fail "Expected Just"
+
+                Just result ->
+                    Expect.equal result.shouldRetry False
+        , test "status is Disconnected AbnormalClosure with error message" <| \_ ->
+            let
+                conn =
+                    WebSocket.ConnectionState
+                        Encode.null
+                        Connecting
+                        []
+                        0
+                        NoReconnect
+                        Nothing
+                        Status.toString
+                        (\_ -> "msg")
+                        False
+                        []
+
+                state = WebSocket.State (Dict.insert "ws://test" conn Dict.empty)
+            in
+            case WebSocket.applyConnectError "ws://test" "connection refused" state of
+                Nothing ->
+                    Expect.fail "Expected Just"
+
+                Just result ->
+                    Expect.equal result.status (Disconnected AbnormalClosure "connection refused")
+        ]
+
+
+finishOpenTests : Test
+finishOpenTests =
+    describe "finishOpen"
+        [ asyncTest "inserts new connection when URL not previously registered"
+            (let
+                state = WebSocket.State Dict.empty
+             in
+             WebSocket.finishOpen "ws://test" [] NoReconnect Nothing Status.toString (\_ -> "msg") state Encode.null
+                |> Task.map
+                    (\newState ->
+                        case Dict.get "ws://test" newState.connections of
+                            Nothing ->
+                                Expect.fail "Connection should have been inserted"
+
+                            Just _ ->
+                                Expect.pass
+                    )
+                |> Task.mapError never
+            )
+        , asyncTest "updates connection when existing entry is not closing"
+            (let
+                conn =
+                    WebSocket.ConnectionState
+                        Encode.null
+                        Connecting
+                        []
+                        0
+                        NoReconnect
+                        Nothing
+                        Status.toString
+                        (\_ -> "msg")
+                        False
+                        []
+
+                state = WebSocket.State (Dict.insert "ws://test" conn Dict.empty)
+             in
+             WebSocket.finishOpen "ws://test" [] NoReconnect Nothing Status.toString (\_ -> "msg") state Encode.null
+                |> Task.map
+                    (\newState ->
+                        case Dict.get "ws://test" newState.connections of
+                            Nothing ->
+                                Expect.fail "Connection should still exist"
+
+                            Just _ ->
+                                Expect.pass
+                    )
+                |> Task.mapError never
+            )
+        , asyncTest "race: explicit close prevents ghost connection"
+            (let
+                conn =
+                    WebSocket.ConnectionState
+                        Encode.null
+                        Connecting
+                        []
+                        0
+                        NoReconnect
+                        Nothing
+                        Status.toString
+                        (\_ -> "msg")
+                        True
+                        []
+
+                state = WebSocket.State (Dict.insert "ws://test" conn Dict.empty)
+             in
+             WebSocket.finishOpen "ws://test" [] NoReconnect Nothing Status.toString (\_ -> "msg") state Encode.null
+                |> Task.map
+                    (\newState ->
+                        case Dict.get "ws://test" newState.connections of
+                            Nothing ->
+                                Expect.fail "Original connection entry should still exist"
+
+                            Just c ->
+                                Expect.equal c.explicitClose True
+                    )
+                |> Task.mapError never
+            )
+        ]
+
+
+collectSubsTests : Test
+collectSubsTests =
+    describe "collectSubs"
+        [ test "no duplicates produces full dict" <| \_ ->
+            let
+                sub1 = WebSocket.Listen "ws://a" [] NoReconnect Nothing Status.toString (\_ -> "m")
+                sub2 = WebSocket.Listen "ws://b" [] NoReconnect Nothing Status.toString (\_ -> "m")
+                result = WebSocket.collectSubs [ sub1, sub2 ]
+            in
+            Expect.equal (Dict.size result) 2
+        , test "duplicate URL: last subscription wins" <| \_ ->
+            let
+                sub1 = WebSocket.Listen "ws://test" [] NoReconnect Nothing (\_ -> "first") (\_ -> "m")
+                sub2 = WebSocket.Listen "ws://test" [] NoReconnect Nothing (\_ -> "second") (\_ -> "m")
+                result = WebSocket.collectSubs [ sub1, sub2 ]
+            in
+            case Dict.get "ws://test" result of
+                Nothing ->
+                    Expect.fail "Expected entry for ws://test"
+
+                Just (WebSocket.Listen _ _ _ _ onStatus _) ->
+                    Expect.equal (onStatus (Connected "")) "second"
         ]
 
 

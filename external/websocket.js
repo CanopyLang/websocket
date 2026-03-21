@@ -108,8 +108,6 @@ var sendText = F2(function(handle, message) {
 	});
 });
 
-});
-
 
 /**
  * Send a binary message (list of byte values) on an open connection.
@@ -218,7 +216,7 @@ var delay = F2(function(ms, task) {
  * after sending a ping without receiving the pong, the connection is closed
  * with code 1001 (Going Away) to trigger reconnection.
  *
- * @canopy-type a -> Float -> String -> Bool -> String -> Float -> Task Never ()
+ * @canopy-type a -> Float -> String -> Task Never ()
  * @name startHeartbeat
  */
 var startHeartbeat = F3(function(handle, interval, message) {

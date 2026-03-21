@@ -25,6 +25,9 @@ effect module WebSocket where { command = MyCmd, subscription = MySub } exposing
     , applyOpen
     , applyMessage
     , applyTerminalClose
+    , applyConnectError
+    , finishOpen
+    , collectSubs
     )
 
 
@@ -238,7 +241,17 @@ onEffects router cmds subs state =
 
 collectSubs : List (MySub msg) -> Dict String (MySub msg)
 collectSubs subs =
-    List.foldl addSub Dict.empty subs
+    let
+        result =
+            List.foldl addSub Dict.empty subs
+    in
+    if List.length subs > Dict.size result then
+        Debug.log
+            "WebSocket: multiple listen subscriptions share the same URL — only the last callback set is active"
+            result
+
+    else
+        result
 
 
 addSub : MySub msg -> Dict String (MySub msg) -> Dict String (MySub msg)
@@ -343,6 +356,14 @@ openConnection router url protocols reconnect heartbeat onStatus onMessage state
         |> Task.andThen (finishOpen url protocols reconnect heartbeat onStatus onMessage state)
 
 
+{-| Finalize a new WebSocket handle into state after a successful connect call.
+
+Guards against an open/close race: if the user called `close` between when
+`openConnection` initiated the connect and when this callback fires, the
+existing entry will have `explicitClose = True`. In that case the new handle
+is destroyed immediately and the state is left unchanged, preventing a ghost
+connection that would never be cleaned up.
+-}
 finishOpen : String -> List String -> ReconnectPolicy -> Maybe Connection.Heartbeat -> (Status -> msg) -> (MessageEvent -> msg) -> State msg -> Json.Decode.Value -> Task Never (State msg)
 finishOpen url protocols reconnect heartbeat onStatus onMessage state handle =
     -- Check if the connection was explicitly closed while the WebSocket was
@@ -698,37 +719,51 @@ applyMessage url msgEvent state =
             Just ( state, conn.onMessage msgEvent )
 
 
+{-| Compute the outcome of a connection construction error without performing
+any effects. Returns the connection state, disconnect status, and whether
+reconnection should be attempted, or Nothing if no connection is registered
+for the URL.
+
+Used by handleConnectError to separate testable state logic from router effects.
+-}
+applyConnectError : String -> String -> State msg -> Maybe { conn : ConnectionState msg, status : Status, shouldRetry : Bool }
+applyConnectError url errMsg state =
+    Dict.get url state.connections
+        |> Maybe.map
+            (\conn ->
+                let
+                    closeCode =
+                        CloseCode.fromInt 1006
+                in
+                { conn = conn
+                , status = Status.Disconnected closeCode errMsg
+                , shouldRetry =
+                    not conn.explicitClose
+                        && Connection.shouldReconnect conn.reconnectPolicy closeCode conn.reconnectAttempts
+                }
+            )
+
+
 handleConnectError : Platform.Router msg SelfMsg -> String -> String -> State msg -> Task Never (State msg)
 handleConnectError router url errMsg state =
-    case Dict.get url state.connections of
+    case applyConnectError url errMsg state of
         Nothing ->
             Task.succeed state
 
-        Just conn ->
-            let
-                closeCode =
-                    CloseCode.fromInt 1006
-
-                disconnectedStatus =
-                    Status.Disconnected closeCode errMsg
-
-                shouldRetry =
-                    not conn.explicitClose
-                        && Connection.shouldReconnect conn.reconnectPolicy closeCode conn.reconnectAttempts
-            in
-            Platform.sendToApp router (conn.onStatus disconnectedStatus)
+        Just result ->
+            Platform.sendToApp router (result.conn.onStatus result.status)
                 |> Task.andThen
                     (\_ ->
-                        if shouldRetry then
-                            scheduleReconnect router url conn state
+                        if result.shouldRetry then
+                            scheduleReconnect router url result.conn state
 
                         else
                             let
                                 ( exhausted, terminalState ) =
-                                    applyTerminalClose url conn disconnectedStatus state
+                                    applyTerminalClose url result.conn result.status state
                             in
                             (if exhausted then
-                                Platform.sendToApp router (conn.onStatus Status.ReconnectFailed)
+                                Platform.sendToApp router (result.conn.onStatus Status.ReconnectFailed)
 
                              else
                                 Task.succeed ()
