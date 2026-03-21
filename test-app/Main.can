@@ -102,6 +102,7 @@ subscriptions model =
             , multiplier = 2.0
             , maxAttempts = Just 2
             , minUptime = 5000
+            , initialJitter = Nothing
             }
 
         heartbeat =

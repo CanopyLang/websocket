@@ -89,6 +89,7 @@ type ReconnectPolicy
 - `multiplier` - Factor applied to delay after each failed attempt
 - `maxAttempts` - Maximum attempts before giving up. Nothing means unlimited
 - `minUptime` - Milliseconds a connection must stay open before `reconnectAttempts` is reset to 0. Prevents a flapping server from resetting the backoff counter on every brief reconnect, which would cause a thundering herd of clients retrying at minimum delay.
+- `initialJitter` - Maximum milliseconds to stagger the very first cold-boot connection attempt. `Just 500` spreads the initial connect across 500ms using `Math.random()`, preventing a thundering herd when many clients start simultaneously after a server restart. `Nothing` connects immediately.
 -}
 type alias BackoffConfig =
     { initialDelay : Float
@@ -96,6 +97,7 @@ type alias BackoffConfig =
     , multiplier : Float
     , maxAttempts : Maybe Int
     , minUptime : Float
+    , initialJitter : Maybe Float
     }
 
 
@@ -133,6 +135,7 @@ to cap retries and prevent indefinite background reconnection.
     , multiplier = 2.0
     , maxAttempts = Nothing
     , minUptime = 5000
+    , initialJitter = Nothing
     }
 -}
 defaultBackoff : BackoffConfig
@@ -142,6 +145,7 @@ defaultBackoff =
     , multiplier = 2.0
     , maxAttempts = Nothing
     , minUptime = 5000
+    , initialJitter = Nothing
     }
 
 

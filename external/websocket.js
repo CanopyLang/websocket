@@ -306,13 +306,16 @@ var startHeartbeatWithPong = F6(function(handle, interval, pingMessage, expectPo
 
 		handle.lastPong = Date.now();
 
-		// Only install the onmessage wrapper once per handle. If onEffects fires
-		// again with the same subscription (e.g. after a re-render), installing
-		// the wrapper a second time would nest it — pong detection would fire
-		// twice per message and the wrapping would grow unboundedly.
-		if (expectPong && !handle.timers.pongInstalled) {
-			handle.timers.pongInstalled = true;
+		if (expectPong) {
+			// Restore the original handler before reinstalling to support config
+			// updates without unbounded wrapper nesting. On the first install
+			// _originalOnMessage is undefined, so onmessage is used as-is.
+			if (handle._originalOnMessage !== undefined) {
+				handle.ws.onmessage = handle._originalOnMessage;
+			}
 			var originalOnMessage = handle.ws.onmessage;
+			handle._originalOnMessage = originalOnMessage;
+			handle.timers.pongInstalled = true;
 			handle.ws.onmessage = function(event) {
 				if (typeof event.data === 'string' && event.data === pongMessage) {
 					handle.lastPong = Date.now();
@@ -321,7 +324,11 @@ var startHeartbeatWithPong = F6(function(handle, interval, pingMessage, expectPo
 						delete handle.timers.pongTimeout;
 					}
 				} else if (originalOnMessage) {
-					originalOnMessage(event);
+					try {
+						originalOnMessage(event);
+					} catch(e) {
+						// Canopy runtime handles JS exceptions; do not rethrow
+					}
 				}
 			};
 		}
@@ -336,7 +343,7 @@ var startHeartbeatWithPong = F6(function(handle, interval, pingMessage, expectPo
 						handle.timers.pongTimeout = setTimeout(function() {
 							if (handle.ws && handle.ws.readyState === 1) {
 								try {
-									handle.ws.close(1006, 'pong timeout');
+									handle.ws.close(1001, 'pong timeout');
 								} catch (e) {}
 							}
 						}, pongTimeout);

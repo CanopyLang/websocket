@@ -51,6 +51,8 @@ backoffTests =
             \() -> Connection.defaultBackoff.maxAttempts |> Expect.equal Nothing
         , test "defaultBackoff minUptime" <|
             \() -> Connection.defaultBackoff.minUptime |> Expect.equal 5000
+        , test "defaultBackoff initialJitter" <|
+            \() -> Connection.defaultBackoff.initialJitter |> Expect.equal Nothing
         ]
 
 
@@ -92,6 +94,7 @@ jitterTests =
                         , multiplier = 2.0
                         , maxAttempts = Nothing
                         , minUptime = 5000
+                        , initialJitter = Nothing
                         }
                 in
                 Connection.nextDelayWithJitter tinyBackoff 0 0.0
@@ -205,6 +208,7 @@ maxAttemptsTests =
                         , multiplier = 2.0
                         , maxAttempts = Just 3
                         , minUptime = 5000
+                        , initialJitter = Nothing
                         }
                 in
                 Connection.shouldReconnect (ReconnectWithBackoff backoff) AbnormalClosure 3
@@ -218,6 +222,7 @@ maxAttemptsTests =
                         , multiplier = 2.0
                         , maxAttempts = Just 3
                         , minUptime = 5000
+                        , initialJitter = Nothing
                         }
                 in
                 Connection.shouldReconnect (ReconnectWithBackoff backoff) AbnormalClosure 2

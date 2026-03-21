@@ -244,17 +244,7 @@ onEffects router cmds subs state =
 
 collectSubs : List (MySub msg) -> Dict String (MySub msg)
 collectSubs subs =
-    let
-        result =
-            List.foldl addSub Dict.empty subs
-    in
-    if List.length subs > Dict.size result then
-        Debug.log
-            "WebSocket: multiple listen subscriptions share the same URL — only the last callback set is active"
-            result
-
-    else
-        result
+    List.foldl addSub Dict.empty subs
 
 
 addSub : MySub msg -> Dict String (MySub msg) -> Dict String (MySub msg)
@@ -357,9 +347,29 @@ openConnection router url protocols reconnect heartbeat connectionTimeout onStat
 
         timeoutMs =
             Maybe.withDefault 0 connectionTimeout
+
+        connectTask =
+            WebSocketFFI.connect url protocols sendSelf timeoutMs
+                |> Task.andThen (finishOpen url protocols reconnect heartbeat connectionTimeout onStatus onMessage state)
     in
-    WebSocketFFI.connect url protocols sendSelf timeoutMs
-        |> Task.andThen (finishOpen url protocols reconnect heartbeat connectionTimeout onStatus onMessage state)
+    case initialJitterMs reconnect of
+        Nothing ->
+            connectTask
+
+        Just maxMs ->
+            WebSocketFFI.randomFloat ()
+                |> Task.andThen (\r -> Process.sleep (r * maxMs))
+                |> Task.andThen (\_ -> connectTask)
+
+
+initialJitterMs : ReconnectPolicy -> Maybe Float
+initialJitterMs policy =
+    case policy of
+        NoReconnect ->
+            Nothing
+
+        ReconnectWithBackoff config ->
+            config.initialJitter
 
 
 {-| Finalize a new WebSocket handle into state after a successful connect call.
@@ -587,12 +597,13 @@ processOneCommand router cmd state =
                 Just conn ->
                     let
                         updatedConn =
-                            { conn | explicitClose = True }
+                            { conn | explicitClose = True, status = Status.Disconnecting }
 
                         updatedState =
                             { state | connections = Dict.insert url updatedConn state.connections }
                     in
-                    WebSocketFFI.closeConnection conn.handle code reason
+                    Platform.sendToApp router (conn.onStatus Status.Disconnecting)
+                        |> Task.andThen (\_ -> WebSocketFFI.closeConnection conn.handle code reason)
                         |> Task.andThen (\_ -> Task.succeed updatedState)
 
                 Nothing ->

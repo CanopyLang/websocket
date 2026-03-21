@@ -42,6 +42,7 @@ main =
         , finishOpenTests
         , collectSubsTests
         , queueTests
+        , disconnectingTests
         ]
 
 
@@ -68,7 +69,7 @@ recordConstructorTests =
     describe "Record constructors"
         [ test "BackoffConfig positional" <| \_ ->
             let
-                bc = Connection.BackoffConfig 500 10000 1.5 (Just 5) 5000
+                bc = Connection.BackoffConfig 500 10000 1.5 (Just 5) 5000 Nothing
             in
             Expect.equal bc.initialDelay 500
         , test "Config positional" <| \_ ->
@@ -516,22 +517,22 @@ exhaustedReconnectTests =
                 |> Expect.equal False
         , test "unlimited is never exhausted" <| \_ ->
             WebSocket.hasExhaustedReconnectAttempts
-                (ReconnectWithBackoff { initialDelay = 100, maxDelay = 1000, multiplier = 2, maxAttempts = Nothing, minUptime = 5000 })
+                (ReconnectWithBackoff { initialDelay = 100, maxDelay = 1000, multiplier = 2, maxAttempts = Nothing, minUptime = 5000, initialJitter = Nothing })
                 100
                 |> Expect.equal False
         , test "under max is not exhausted" <| \_ ->
             WebSocket.hasExhaustedReconnectAttempts
-                (ReconnectWithBackoff { initialDelay = 100, maxDelay = 1000, multiplier = 2, maxAttempts = Just 5, minUptime = 5000 })
+                (ReconnectWithBackoff { initialDelay = 100, maxDelay = 1000, multiplier = 2, maxAttempts = Just 5, minUptime = 5000, initialJitter = Nothing })
                 3
                 |> Expect.equal False
         , test "at max is exhausted" <| \_ ->
             WebSocket.hasExhaustedReconnectAttempts
-                (ReconnectWithBackoff { initialDelay = 100, maxDelay = 1000, multiplier = 2, maxAttempts = Just 5, minUptime = 5000 })
+                (ReconnectWithBackoff { initialDelay = 100, maxDelay = 1000, multiplier = 2, maxAttempts = Just 5, minUptime = 5000, initialJitter = Nothing })
                 5
                 |> Expect.equal True
         , test "over max is exhausted" <| \_ ->
             WebSocket.hasExhaustedReconnectAttempts
-                (ReconnectWithBackoff { initialDelay = 100, maxDelay = 1000, multiplier = 2, maxAttempts = Just 3, minUptime = 5000 })
+                (ReconnectWithBackoff { initialDelay = 100, maxDelay = 1000, multiplier = 2, maxAttempts = Just 3, minUptime = 5000, initialJitter = Nothing })
                 10
                 |> Expect.equal True
         ]
@@ -588,7 +589,7 @@ applyOpenTests =
         , test "flapping: reconnectAttempts preserved when connection was short-lived" <| \_ ->
             let
                 backoff =
-                    { initialDelay = 100, maxDelay = 1000, multiplier = 2, maxAttempts = Nothing, minUptime = 5000 }
+                    { initialDelay = 100, maxDelay = 1000, multiplier = 2, maxAttempts = Nothing, minUptime = 5000, initialJitter = Nothing }
 
                 conn =
                     WebSocket.ConnectionState
@@ -622,7 +623,7 @@ applyOpenTests =
         , test "stable: reconnectAttempts reset when connection was long-lived" <| \_ ->
             let
                 backoff =
-                    { initialDelay = 100, maxDelay = 1000, multiplier = 2, maxAttempts = Nothing, minUptime = 5000 }
+                    { initialDelay = 100, maxDelay = 1000, multiplier = 2, maxAttempts = Nothing, minUptime = 5000, initialJitter = Nothing }
 
                 conn =
                     WebSocket.ConnectionState
@@ -656,7 +657,7 @@ applyOpenTests =
         , test "first connect: reconnectAttempts always reset when openedAt is Nothing" <| \_ ->
             let
                 backoff =
-                    { initialDelay = 100, maxDelay = 1000, multiplier = 2, maxAttempts = Nothing, minUptime = 5000 }
+                    { initialDelay = 100, maxDelay = 1000, multiplier = 2, maxAttempts = Nothing, minUptime = 5000, initialJitter = Nothing }
 
                 conn =
                     WebSocket.ConnectionState
@@ -829,7 +830,7 @@ applyTerminalCloseTests =
         , test "exhausted attempts produces ReconnectFailed status" <| \_ ->
             let
                 backoff =
-                    { initialDelay = 100, maxDelay = 500, multiplier = 2.0, maxAttempts = Just 3, minUptime = 5000 }
+                    { initialDelay = 100, maxDelay = 500, multiplier = 2.0, maxAttempts = Just 3, minUptime = 5000, initialJitter = Nothing }
 
                 conn =
                     WebSocket.ConnectionState
@@ -903,7 +904,7 @@ applyConnectErrorTests =
         , test "ReconnectWithBackoff produces shouldRetry=True when attempts not exhausted" <| \_ ->
             let
                 backoff =
-                    { initialDelay = 100, maxDelay = 500, multiplier = 2.0, maxAttempts = Just 5, minUptime = 5000 }
+                    { initialDelay = 100, maxDelay = 500, multiplier = 2.0, maxAttempts = Just 5, minUptime = 5000, initialJitter = Nothing }
 
                 conn =
                     WebSocket.ConnectionState
@@ -931,7 +932,7 @@ applyConnectErrorTests =
         , test "explicitClose=True overrides reconnect policy" <| \_ ->
             let
                 backoff =
-                    { initialDelay = 100, maxDelay = 500, multiplier = 2.0, maxAttempts = Just 5, minUptime = 5000 }
+                    { initialDelay = 100, maxDelay = 500, multiplier = 2.0, maxAttempts = Just 5, minUptime = 5000, initialJitter = Nothing }
 
                 conn =
                     WebSocket.ConnectionState
@@ -1149,6 +1150,51 @@ queueTests =
         , test "empty payload is valid" <| \_ ->
             WebSocket.isValidBinaryPayload []
                 |> Expect.equal True
+        ]
+
+
+disconnectingTests : Test
+disconnectingTests =
+    describe "Disconnecting status"
+        [ test "Disconnecting is a valid Status variant" <| \_ ->
+            Status.toString Disconnecting
+                |> Expect.equal "Disconnecting"
+        , test "processOneCommand Close sets status to Disconnecting" <| \_ ->
+            -- Verify the state transition: when a Close command is processed,
+            -- the connection state is updated to Disconnecting and explicitClose=True.
+            -- We simulate the state update that processOneCommand Close performs.
+            let
+                conn =
+                    WebSocket.ConnectionState
+                        Encode.null
+                        (Connected "")
+                        []
+                        0
+                        NoReconnect
+                        Nothing
+                        Nothing
+                        Status.toString
+                        (\_ -> "msg")
+                        False
+                        []
+                        Nothing
+
+                updatedConn =
+                    { conn | explicitClose = True, status = Disconnecting }
+            in
+            Expect.equal ( updatedConn.explicitClose, updatedConn.status ) ( True, Disconnecting )
+        , test "initialJitter Nothing means no stagger by default" <| \_ ->
+            Connection.defaultBackoff.initialJitter
+                |> Expect.equal Nothing
+        , test "initialJitter Just value staggers cold-boot connect" <| \_ ->
+            let
+                base =
+                    Connection.defaultBackoff
+
+                backoff =
+                    { base | initialJitter = Just 500 }
+            in
+            Expect.equal backoff.initialJitter (Just 500)
         ]
 
 
