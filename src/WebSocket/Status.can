@@ -63,7 +63,7 @@ reconnection tracking.
 - `Disconnected` - Connection is closed. Carries close code and reason string
 - `Reconnecting` - Reconnection in progress. Carries a `ReconnectingInfo` record
 - `ReconnectFailed` - All reconnection attempts exhausted
-- `QueueOverflow` - A queued message was dropped because the pending queue reached its cap. Use this to implement backpressure in the UI.
+- `QueueOverflow` - A queued message was dropped because the pending queue reached its cap. Carries the previous status so query helpers like `isConnecting` and `isConnected` remain accurate. Use this to implement backpressure in the UI.
 -}
 type Status
     = Connecting
@@ -72,7 +72,7 @@ type Status
     | Disconnected CloseCode String
     | Reconnecting ReconnectingInfo
     | ReconnectFailed
-    | QueueOverflow
+    | QueueOverflow Status
 
 
 
@@ -86,6 +86,9 @@ isConnected status =
     case status of
         Connected _ _ ->
             True
+
+        QueueOverflow prev ->
+            isConnected prev
 
         _ ->
             False
@@ -104,6 +107,9 @@ isConnecting status =
         Reconnecting _ ->
             True
 
+        QueueOverflow prev ->
+            isConnecting prev
+
         _ ->
             False
 
@@ -112,6 +118,10 @@ isConnecting status =
 
 Returns True for clean disconnections, reconnection failure, and
 non-recoverable close codes.
+
+Note: this function does not consider the reconnect policy. A `Disconnected`
+status with a recoverable code returns `False` even when `NoReconnect` is
+configured. Use `Connection.isEffectivelyTerminal` when the policy matters.
 -}
 isTerminal : Status -> Bool
 isTerminal status =
@@ -121,6 +131,9 @@ isTerminal status =
 
         ReconnectFailed ->
             True
+
+        QueueOverflow prev ->
+            isTerminal prev
 
         _ ->
             False
@@ -177,5 +190,5 @@ toString status =
         ReconnectFailed ->
             "Reconnect Failed"
 
-        QueueOverflow ->
-            "Queue Overflow"
+        QueueOverflow prev ->
+            "Queue Overflow (was: " ++ toString prev ++ ")"

@@ -7,6 +7,7 @@ import Json.Decode
 import Test exposing (..)
 import WebSocket.CloseCode exposing (CloseCode(..))
 import WebSocket.Connection as Connection exposing (MessageEvent(..), ReconnectPolicy(..))
+import WebSocket.Status as Status exposing (Status(..))
 
 
 main : Test
@@ -25,6 +26,7 @@ tests =
         , decodeTests
         , maxAttemptsTests
         , queueConfigTests
+        , isEffectivelyTerminalTests
         ]
 
 
@@ -263,4 +265,42 @@ queueConfigTests =
             \() ->
                 Connection.shouldReconnect (ReconnectWithBackoff Connection.defaultBackoff) Timeout 0
                     |> Expect.equal True
+        ]
+
+
+isEffectivelyTerminalTests : Test
+isEffectivelyTerminalTests =
+    describe "isEffectivelyTerminal"
+        [ test "NoReconnect + AbnormalClosure is terminal" <|
+            \() ->
+                Connection.isEffectivelyTerminal NoReconnect (Disconnected AbnormalClosure "")
+                    |> Expect.equal True
+        , test "ReconnectWithBackoff + AbnormalClosure is not terminal" <|
+            \() ->
+                Connection.isEffectivelyTerminal (ReconnectWithBackoff Connection.defaultBackoff) (Disconnected AbnormalClosure "")
+                    |> Expect.equal False
+        , test "NoReconnect + NormalClosure is terminal" <|
+            \() ->
+                Connection.isEffectivelyTerminal NoReconnect (Disconnected NormalClosure "")
+                    |> Expect.equal True
+        , test "ReconnectFailed is terminal with any policy" <|
+            \() ->
+                Connection.isEffectivelyTerminal NoReconnect ReconnectFailed
+                    |> Expect.equal True
+        , test "ReconnectFailed is terminal with ReconnectWithBackoff" <|
+            \() ->
+                Connection.isEffectivelyTerminal (ReconnectWithBackoff Connection.defaultBackoff) ReconnectFailed
+                    |> Expect.equal True
+        , test "NoReconnect + Connected is not terminal" <|
+            \() ->
+                Connection.isEffectivelyTerminal NoReconnect (Connected "" "")
+                    |> Expect.equal False
+        , test "QueueOverflow delegates to prev status" <|
+            \() ->
+                Connection.isEffectivelyTerminal NoReconnect (QueueOverflow (Disconnected AbnormalClosure ""))
+                    |> Expect.equal True
+        , test "QueueOverflow(Reconnecting) is not terminal" <|
+            \() ->
+                Connection.isEffectivelyTerminal NoReconnect (QueueOverflow (Reconnecting { attempt = 1, nextRetryMs = 1000, disconnectedAt = 0 }))
+                    |> Expect.equal False
         ]

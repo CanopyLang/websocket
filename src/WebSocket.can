@@ -60,9 +60,11 @@ subscriptions and the runtime handles connecting, reconnecting, and cleanup.
 one underlying `WebSocket` object. Only the callbacks from the most recent
 `listen` call are active.
 
-**Queued sends during reconnect.** Text and binary messages sent while
-the connection is in the `Reconnecting` state are queued (up to 100
-messages, oldest dropped first) and flushed once the connection reopens.
+**Queued sends during connect and reconnect.** Text and binary messages sent
+while the connection is in the `Connecting` or `Reconnecting` state are queued
+(up to the queue capacity) and flushed once the connection opens.
+Messages sent in `Disconnected`, `ReconnectFailed`, or `Disconnecting`
+states are silently dropped.
 
 **Heartbeat pong detection.** When `expectPong = True` in the heartbeat
 config, the server must echo the exact heartbeat message string back as the
@@ -110,7 +112,11 @@ listen config =
 
 {-| Send a text message on a connection identified by URL.
 
-If the connection is not open, the message is silently dropped.
+If the connection is `Connected`, the message is sent immediately.
+If `Connecting` or `Reconnecting`, the message is queued and flushed
+once the connection opens, subject to the queue overflow strategy.
+In any other state (`Disconnected`, `ReconnectFailed`, etc.), the message
+is silently dropped.
 -}
 sendText : String -> String -> Cmd msg
 sendText url message =
@@ -218,6 +224,7 @@ type alias ConnectionState msg =
     , status : Status
     , protocols : List String
     , reconnectAttempts : Int
+    , reconnectGen : Int
     , reconnectPolicy : ReconnectPolicy
     , heartbeatConfig : Maybe Connection.Heartbeat
     , connectionTimeout : Maybe Float
@@ -226,6 +233,7 @@ type alias ConnectionState msg =
     , onMessage : MessageEvent -> msg
     , explicitClose : Bool
     , pendingMessages : List PendingMsg
+    , pendingCount : Int
     , openedAt : Maybe Int
     }
 
@@ -235,7 +243,7 @@ type SelfMsg
     | WsMessage String MessageEvent
     | WsClose String Int String
     | WsConnectError String String
-    | Reconnect String
+    | Reconnect String Int
 
 
 
@@ -413,6 +421,7 @@ finishOpen url protocols reconnect heartbeat connectionTimeout queueConfig onSta
             , status = Status.Connecting
             , protocols = protocols
             , reconnectAttempts = 0
+            , reconnectGen = 0
             , reconnectPolicy = reconnect
             , heartbeatConfig = heartbeat
             , connectionTimeout = connectionTimeout
@@ -421,6 +430,7 @@ finishOpen url protocols reconnect heartbeat connectionTimeout queueConfig onSta
             , onMessage = onMessage
             , explicitClose = False
             , pendingMessages = []
+            , pendingCount = 0
             , openedAt = Nothing
             }
     in
@@ -452,8 +462,8 @@ decodeSelfEvent url eventValue =
         Just (WsConnectError _ errMsg) ->
             WsConnectError url errMsg
 
-        Just (Reconnect _) ->
-            Reconnect url
+        Just (Reconnect _ _) ->
+            Reconnect url 0
 
         Nothing ->
             WsClose url 1006 "decode error"
@@ -634,7 +644,7 @@ processOneCommand router cmd state =
                         Task.succeed state
 
                     else
-                        Platform.sendToSelf router (Reconnect url)
+                        Platform.sendToSelf router (Reconnect url conn.reconnectGen)
                             |> Task.andThen (\_ -> Task.succeed state)
 
 
@@ -679,8 +689,8 @@ onSelfMsg router selfMsg state =
         WsConnectError url errMsg ->
             handleConnectError router url errMsg state
 
-        Reconnect url ->
-            handleReconnect router url state
+        Reconnect url gen ->
+            handleReconnect router url gen state
 
 
 {-| Compute the state update for a WebSocket open event.
@@ -735,6 +745,7 @@ applyOpen url protocol extensions nowMillis state =
                                 conn.reconnectAttempts
                         , openedAt = Just nowMillis
                         , pendingMessages = []
+                        , pendingCount = 0
                     }
 
                 updatedState =
@@ -794,11 +805,11 @@ in `flushPendingMessages` to restore FIFO send order.
 -}
 enqueueOrOverflow : Platform.Router msg SelfMsg -> String -> ConnectionState msg -> PendingMsg -> State msg -> Task Never (State msg)
 enqueueOrOverflow router url conn pending state =
-    if List.length conn.pendingMessages >= conn.queueConfig.capacity then
+    if conn.pendingCount >= conn.queueConfig.capacity then
         applyOverflowStrategy router url conn pending state
 
     else
-        Task.succeed { state | connections = Dict.insert url { conn | pendingMessages = pending :: conn.pendingMessages } state.connections }
+        Task.succeed { state | connections = Dict.insert url { conn | pendingMessages = pending :: conn.pendingMessages, pendingCount = conn.pendingCount + 1 } state.connections }
 
 
 applyOverflowStrategy : Platform.Router msg SelfMsg -> String -> ConnectionState msg -> PendingMsg -> State msg -> Task Never (State msg)
@@ -807,21 +818,23 @@ applyOverflowStrategy router url conn pending state =
         Connection.DropOldest ->
             let
                 updatedConn =
+                    -- Remove one, add one: pendingCount stays at capacity
                     { conn | pendingMessages = pending :: List.take (conn.queueConfig.capacity - 1) conn.pendingMessages }
             in
-            Platform.sendToApp router (conn.onStatus Status.QueueOverflow)
+            Platform.sendToApp router (conn.onStatus (Status.QueueOverflow conn.status))
                 |> Task.andThen (\_ -> Task.succeed { state | connections = Dict.insert url updatedConn state.connections })
 
         Connection.DropNewest ->
-            Platform.sendToApp router (conn.onStatus Status.QueueOverflow)
+            -- Incoming rejected: state unchanged, pendingCount unchanged
+            Platform.sendToApp router (conn.onStatus (Status.QueueOverflow conn.status))
                 |> Task.andThen (\_ -> Task.succeed state)
 
         Connection.DropAll ->
             let
                 updatedConn =
-                    { conn | pendingMessages = [ pending ] }
+                    { conn | pendingMessages = [ pending ], pendingCount = 1 }
             in
-            Platform.sendToApp router (conn.onStatus Status.QueueOverflow)
+            Platform.sendToApp router (conn.onStatus (Status.QueueOverflow conn.status))
                 |> Task.andThen (\_ -> Task.succeed { state | connections = Dict.insert url updatedConn state.connections })
 
 
@@ -960,17 +973,21 @@ scheduleReconnect router url conn state =
                             reconnectStatus =
                                 Status.Reconnecting { attempt = attempt + 1, nextRetryMs = delayMs, disconnectedAt = nowMs }
 
+                            newGen =
+                                conn.reconnectGen + 1
+
                             updatedConn =
                                 { conn
                                     | status = reconnectStatus
                                     , reconnectAttempts = attempt + 1
+                                    , reconnectGen = newGen
                                 }
 
                             updatedState =
                                 { state | connections = Dict.insert url updatedConn state.connections }
 
                             reconnectTask =
-                                Platform.sendToSelf router (Reconnect url)
+                                Platform.sendToSelf router (Reconnect url newGen)
 
                             scheduleTask =
                                 WebSocketFFI.delay delayMs reconnectTask
@@ -1025,14 +1042,14 @@ hasExhaustedReconnectAttempts policy attempts =
                     attempts >= max
 
 
-handleReconnect : Platform.Router msg SelfMsg -> String -> State msg -> Task Never (State msg)
-handleReconnect router url state =
+handleReconnect : Platform.Router msg SelfMsg -> String -> Int -> State msg -> Task Never (State msg)
+handleReconnect router url gen state =
     case Dict.get url state.connections of
         Nothing ->
             Task.succeed state
 
         Just conn ->
-            if conn.explicitClose || not (isInReconnecting conn.status) then
+            if conn.explicitClose || not (isInReconnecting conn.status) || gen /= conn.reconnectGen then
                 Task.succeed state
 
             else

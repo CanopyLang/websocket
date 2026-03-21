@@ -208,6 +208,7 @@ var destroy = function(handle) {
 					handle.ws.onmessage = null;
 					handle.ws.onclose = null;
 					handle.ws.onerror = null;
+					handle._originalOnMessage = undefined;
 					try { handle.ws.close(); } catch(e) {}
 				}
 			}

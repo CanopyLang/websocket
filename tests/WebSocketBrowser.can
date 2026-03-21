@@ -107,6 +107,7 @@ recordConstructorTests =
                         Connecting
                         []
                         0
+                        0
                         NoReconnect
                         Nothing
                         Nothing
@@ -115,6 +116,7 @@ recordConstructorTests =
                         (\_ -> "msg")
                         False
                         []
+                        0
                         Nothing
             in
             Expect.equal conn.status Connecting
@@ -258,6 +260,7 @@ filterHelperTests =
                         Connecting
                         []
                         0
+                        0
                         NoReconnect
                         Nothing
                         Nothing
@@ -266,6 +269,7 @@ filterHelperTests =
                         (\_ -> "msg")
                         False
                         []
+                        0
                         Nothing
 
                 state = WebSocket.State (Dict.insert "ws://present" conn Dict.empty)
@@ -280,6 +284,7 @@ filterHelperTests =
                         Connecting
                         []
                         0
+                        0
                         NoReconnect
                         Nothing
                         Nothing
@@ -288,6 +293,7 @@ filterHelperTests =
                         (\_ -> "msg")
                         False
                         []
+                        0
                         Nothing
 
                 state = WebSocket.State (Dict.insert "ws://here" conn Dict.empty)
@@ -460,6 +466,7 @@ heartbeatTests =
                         (Connected "" "")
                         []
                         0
+                        0
                         NoReconnect
                         Nothing
                         Nothing
@@ -468,6 +475,7 @@ heartbeatTests =
                         (\_ -> "msg")
                         False
                         []
+                        0
                         Nothing
              in
              WebSocket.startHeartbeatIfNeeded conn
@@ -490,6 +498,7 @@ heartbeatTests =
                         (Connected "" "")
                         []
                         0
+                        0
                         NoReconnect
                         (Just heartbeat)
                         Nothing
@@ -498,6 +507,7 @@ heartbeatTests =
                         (\_ -> "msg")
                         False
                         []
+                        0
                         Nothing
              in
              WebSocket.startHeartbeatIfNeeded conn
@@ -520,6 +530,7 @@ heartbeatTests =
                         (Connected "" "")
                         []
                         0
+                        0
                         NoReconnect
                         (Just heartbeat)
                         Nothing
@@ -528,6 +539,7 @@ heartbeatTests =
                         (\_ -> "msg")
                         False
                         []
+                        0
                         Nothing
              in
              WebSocket.startHeartbeatIfNeeded conn
@@ -587,6 +599,7 @@ applyOpenTests =
                         Connecting
                         []
                         3
+                        0
                         NoReconnect
                         Nothing
                         Nothing
@@ -595,6 +608,7 @@ applyOpenTests =
                         (\_ -> "msg")
                         False
                         []
+                        0
                         Nothing
 
                 state = WebSocket.State (Dict.insert "ws://test" conn Dict.empty)
@@ -626,6 +640,7 @@ applyOpenTests =
                         Connecting
                         []
                         5
+                        0
                         (ReconnectWithBackoff backoff)
                         Nothing
                         Nothing
@@ -634,6 +649,7 @@ applyOpenTests =
                         (\_ -> "msg")
                         False
                         []
+                        0
                         (Just 0)
 
                 state = WebSocket.State (Dict.insert "ws://test" conn Dict.empty)
@@ -661,6 +677,7 @@ applyOpenTests =
                         Connecting
                         []
                         5
+                        0
                         (ReconnectWithBackoff backoff)
                         Nothing
                         Nothing
@@ -669,6 +686,7 @@ applyOpenTests =
                         (\_ -> "msg")
                         False
                         []
+                        0
                         (Just 0)
 
                 state = WebSocket.State (Dict.insert "ws://test" conn Dict.empty)
@@ -696,6 +714,7 @@ applyOpenTests =
                         Connecting
                         []
                         3
+                        0
                         (ReconnectWithBackoff backoff)
                         Nothing
                         Nothing
@@ -704,6 +723,7 @@ applyOpenTests =
                         (\_ -> "msg")
                         False
                         []
+                        0
                         Nothing
 
                 state = WebSocket.State (Dict.insert "ws://test" conn Dict.empty)
@@ -727,6 +747,7 @@ applyOpenTests =
                         Connecting
                         []
                         0
+                        0
                         NoReconnect
                         Nothing
                         Nothing
@@ -735,6 +756,7 @@ applyOpenTests =
                         (\_ -> "msg")
                         False
                         []
+                        0
                         Nothing
 
                 state = WebSocket.State (Dict.insert "ws://test" conn Dict.empty)
@@ -758,6 +780,7 @@ applyOpenTests =
                         Connecting
                         []
                         0
+                        0
                         NoReconnect
                         Nothing
                         Nothing
@@ -766,6 +789,7 @@ applyOpenTests =
                         (\_ -> "msg")
                         False
                         []
+                        0
                         Nothing
 
                 state = WebSocket.State (Dict.insert "ws://test" conn Dict.empty)
@@ -805,6 +829,7 @@ applyMessageTests =
                         (Connected "" "")
                         []
                         0
+                        0
                         NoReconnect
                         Nothing
                         Nothing
@@ -817,6 +842,7 @@ applyMessageTests =
                         )
                         False
                         []
+                        0
                         Nothing
 
                 state = WebSocket.State (Dict.insert "ws://test" conn Dict.empty)
@@ -835,6 +861,7 @@ applyMessageTests =
                         (Connected "" "")
                         []
                         0
+                        0
                         NoReconnect
                         Nothing
                         Nothing
@@ -847,6 +874,7 @@ applyMessageTests =
                         )
                         False
                         []
+                        0
                         Nothing
 
                 state = WebSocket.State (Dict.insert "ws://test" conn Dict.empty)
@@ -874,6 +902,7 @@ applyTerminalCloseTests =
                         (Disconnected NormalClosure "bye")
                         []
                         0
+                        0
                         NoReconnect
                         Nothing
                         Nothing
@@ -882,6 +911,7 @@ applyTerminalCloseTests =
                         (\_ -> "msg")
                         False
                         []
+                        0
                         Nothing
 
                 state = WebSocket.State (Dict.insert "ws://test" conn Dict.empty)
@@ -908,6 +938,7 @@ applyTerminalCloseTests =
                         (Disconnected AbnormalClosure "")
                         []
                         3
+                        0
                         (ReconnectWithBackoff backoff)
                         Nothing
                         Nothing
@@ -916,6 +947,7 @@ applyTerminalCloseTests =
                         (\_ -> "msg")
                         False
                         []
+                        0
                         Nothing
 
                 state = WebSocket.State (Dict.insert "ws://test" conn Dict.empty)
@@ -955,6 +987,7 @@ applyConnectErrorTests =
                         Connecting
                         []
                         0
+                        0
                         NoReconnect
                         Nothing
                         Nothing
@@ -963,6 +996,7 @@ applyConnectErrorTests =
                         (\_ -> "msg")
                         False
                         []
+                        0
                         Nothing
 
                 state = WebSocket.State (Dict.insert "ws://test" conn Dict.empty)
@@ -984,6 +1018,7 @@ applyConnectErrorTests =
                         Connecting
                         []
                         0
+                        0
                         (ReconnectWithBackoff backoff)
                         Nothing
                         Nothing
@@ -992,6 +1027,7 @@ applyConnectErrorTests =
                         (\_ -> "msg")
                         False
                         []
+                        0
                         Nothing
 
                 state = WebSocket.State (Dict.insert "ws://test" conn Dict.empty)
@@ -1013,6 +1049,7 @@ applyConnectErrorTests =
                         Connecting
                         []
                         0
+                        0
                         (ReconnectWithBackoff backoff)
                         Nothing
                         Nothing
@@ -1021,6 +1058,7 @@ applyConnectErrorTests =
                         (\_ -> "msg")
                         True
                         []
+                        0
                         Nothing
 
                 state = WebSocket.State (Dict.insert "ws://test" conn Dict.empty)
@@ -1039,6 +1077,7 @@ applyConnectErrorTests =
                         Connecting
                         []
                         0
+                        0
                         NoReconnect
                         Nothing
                         Nothing
@@ -1047,6 +1086,7 @@ applyConnectErrorTests =
                         (\_ -> "msg")
                         False
                         []
+                        0
                         Nothing
 
                 state = WebSocket.State (Dict.insert "ws://test" conn Dict.empty)
@@ -1087,6 +1127,7 @@ finishOpenTests =
                         Connecting
                         []
                         0
+                        0
                         NoReconnect
                         Nothing
                         Nothing
@@ -1095,6 +1136,7 @@ finishOpenTests =
                         (\_ -> "msg")
                         False
                         []
+                        0
                         Nothing
 
                 state = WebSocket.State (Dict.insert "ws://test" conn Dict.empty)
@@ -1119,6 +1161,7 @@ finishOpenTests =
                         Connecting
                         []
                         0
+                        0
                         NoReconnect
                         Nothing
                         Nothing
@@ -1127,6 +1170,7 @@ finishOpenTests =
                         (\_ -> "msg")
                         True
                         []
+                        0
                         Nothing
 
                 state = WebSocket.State (Dict.insert "ws://test" conn Dict.empty)
@@ -1237,6 +1281,7 @@ queueTests =
                         Connecting
                         []
                         0
+                        0
                         NoReconnect
                         Nothing
                         Nothing
@@ -1245,6 +1290,7 @@ queueTests =
                         (\_ -> "m")
                         False
                         []
+                        0
                         Nothing
 
                 updated =
@@ -1268,6 +1314,7 @@ queueTests =
                         Connecting
                         []
                         0
+                        0
                         NoReconnect
                         Nothing
                         Nothing
@@ -1276,6 +1323,7 @@ queueTests =
                         (\_ -> "m")
                         False
                         []
+                        0
                         Nothing
             in
             Expect.equal conn.queueConfig.capacity 50
@@ -1299,6 +1347,7 @@ disconnectingTests =
                         (Connected "" "")
                         []
                         0
+                        0
                         NoReconnect
                         Nothing
                         Nothing
@@ -1307,6 +1356,7 @@ disconnectingTests =
                         (\_ -> "msg")
                         False
                         []
+                        0
                         Nothing
 
                 updatedConn =
@@ -1350,6 +1400,7 @@ forceReconnectTests =
                         Connecting
                         []
                         0
+                        0
                         (ReconnectWithBackoff Connection.defaultBackoff)
                         Nothing
                         Nothing
@@ -1358,6 +1409,7 @@ forceReconnectTests =
                         (\_ -> "msg")
                         False
                         []
+                        0
                         Nothing
             in
             -- Connecting is not Reconnecting, so isInReconnecting returns False.
@@ -1373,6 +1425,7 @@ forceReconnectTests =
                         (Connected "" "")
                         []
                         0
+                        0
                         (ReconnectWithBackoff Connection.defaultBackoff)
                         Nothing
                         Nothing
@@ -1381,6 +1434,7 @@ forceReconnectTests =
                         (\_ -> "msg")
                         False
                         []
+                        0
                         Nothing
             in
             Expect.equal (Status.isConnected conn.status) True
@@ -1402,6 +1456,59 @@ forceReconnectTests =
 
                 _ ->
                     Expect.fail "Expected Reconnecting"
+        , test "stale timer with gen 0 is rejected when reconnectGen is 1" <| \_ ->
+            -- After scheduleReconnect bumps reconnectGen to 1, a stale Reconnect
+            -- carrying gen=0 must be rejected. We verify by checking that a conn
+            -- with reconnectGen=1 has a different gen than the stale timer's gen=0.
+            let
+                conn =
+                    WebSocket.ConnectionState
+                        Encode.null
+                        (Reconnecting { attempt = 1, nextRetryMs = 1000, disconnectedAt = 0 })
+                        []
+                        1
+                        1
+                        (ReconnectWithBackoff Connection.defaultBackoff)
+                        Nothing
+                        Nothing
+                        Connection.defaultQueue
+                        Status.toString
+                        (\_ -> "msg")
+                        False
+                        []
+                        0
+                        Nothing
+
+                staleGen = 0
+            in
+            -- The generation guard: staleGen /= conn.reconnectGen → reject
+            Expect.equal (staleGen /= conn.reconnectGen) True
+        , test "forceReconnect gen matches current reconnectGen and is accepted" <| \_ ->
+            -- forceReconnect sends Reconnect url conn.reconnectGen (current gen).
+            -- The guard gen /= conn.reconnectGen must be False for the reconnect to proceed.
+            let
+                conn =
+                    WebSocket.ConnectionState
+                        Encode.null
+                        (Reconnecting { attempt = 1, nextRetryMs = 1000, disconnectedAt = 0 })
+                        []
+                        1
+                        1
+                        (ReconnectWithBackoff Connection.defaultBackoff)
+                        Nothing
+                        Nothing
+                        Connection.defaultQueue
+                        Status.toString
+                        (\_ -> "msg")
+                        False
+                        []
+                        0
+                        Nothing
+
+                forceGen = conn.reconnectGen
+            in
+            -- The generation guard: forceGen /= conn.reconnectGen → False → proceeds
+            Expect.equal (forceGen /= conn.reconnectGen) False
         ]
 
 

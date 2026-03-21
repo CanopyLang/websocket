@@ -13,6 +13,7 @@ module WebSocket.Connection exposing
     , shouldReconnect
     , decodeTextMessage
     , nextDelayWithJitter
+    , isEffectivelyTerminal
     )
 
 
@@ -34,7 +35,7 @@ and heartbeat (keep-alive) settings.
 
 # Helpers
 
-@docs nextDelay, nextDelayWithJitter, shouldReconnect
+@docs nextDelay, nextDelayWithJitter, shouldReconnect, isEffectivelyTerminal
 
 -}
 
@@ -42,7 +43,7 @@ and heartbeat (keep-alive) settings.
 import Bytes exposing (Bytes)
 import Json.Decode
 import WebSocket.CloseCode as CloseCode exposing (CloseCode)
-import WebSocket.Status exposing (Status)
+import WebSocket.Status as Status exposing (Status)
 
 
 
@@ -285,3 +286,40 @@ decodeTextMessage decoder event =
 
         BinaryMessage _ ->
             Err "Cannot decode binary message as JSON"
+
+
+{-| Whether a connection will never recover, accounting for the reconnect policy.
+
+Unlike `Status.isTerminal`, which only checks whether the close code is
+recoverable, this function also considers the configured policy. A
+`Disconnected AbnormalClosure` status is terminal when the policy is
+`NoReconnect`, even though AbnormalClosure is a recoverable code.
+
+Use this for UI decisions like "show a permanent error banner". Use
+`Status.isTerminal` when you only need to know if the close code itself
+is a hard failure.
+-}
+isEffectivelyTerminal : ReconnectPolicy -> Status -> Bool
+isEffectivelyTerminal policy status =
+    case status of
+        Status.Disconnected code _ ->
+            isTerminalForPolicy policy code
+
+        Status.ReconnectFailed ->
+            True
+
+        Status.QueueOverflow prev ->
+            isEffectivelyTerminal policy prev
+
+        _ ->
+            False
+
+
+isTerminalForPolicy : ReconnectPolicy -> CloseCode -> Bool
+isTerminalForPolicy policy code =
+    case policy of
+        NoReconnect ->
+            True
+
+        ReconnectWithBackoff _ ->
+            not (CloseCode.isRecoverable code)
