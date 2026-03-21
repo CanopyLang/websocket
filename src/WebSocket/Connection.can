@@ -36,6 +36,7 @@ and heartbeat (keep-alive) settings.
 -}
 
 
+import Bytes exposing (Bytes)
 import Json.Decode
 import WebSocket.CloseCode as CloseCode exposing (CloseCode)
 import WebSocket.Status exposing (Status)
@@ -67,12 +68,12 @@ type alias Config msg =
 
 {-| An incoming WebSocket message.
 
-`BinaryMessage` carries the raw bytes from the server. Use the `bytes`
-package to decode the payload.
+`BinaryMessage` carries the raw bytes from the server. Use `Bytes.Decode`
+to decode the payload.
 -}
 type MessageEvent
     = TextMessage String
-    | BinaryMessage (List Int)
+    | BinaryMessage Bytes
 
 
 {-| Reconnection policy after unexpected disconnection.

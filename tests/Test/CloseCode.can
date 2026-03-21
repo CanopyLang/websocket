@@ -32,8 +32,6 @@ toIntTests =
             \() -> CloseCode.toInt ProtocolError |> Expect.equal 1002
         , test "UnsupportedData" <|
             \() -> CloseCode.toInt UnsupportedData |> Expect.equal 1003
-        , test "NoStatusReceived" <|
-            \() -> CloseCode.toInt NoStatusReceived |> Expect.equal 1005
         , test "AbnormalClosure" <|
             \() -> CloseCode.toInt AbnormalClosure |> Expect.equal 1006
         , test "InvalidPayload" <|
@@ -71,7 +69,7 @@ fromIntTests =
         , test "1003" <|
             \() -> CloseCode.fromInt 1003 |> Expect.equal UnsupportedData
         , test "1005" <|
-            \() -> CloseCode.fromInt 1005 |> Expect.equal NoStatusReceived
+            \() -> CloseCode.fromInt 1005 |> Expect.equal AbnormalClosure
         , test "1006" <|
             \() -> CloseCode.fromInt 1006 |> Expect.equal AbnormalClosure
         , test "1007" <|

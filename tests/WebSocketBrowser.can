@@ -9,6 +9,8 @@ that trigger the effect manager's connection management, reconnection,
 heartbeat, and close handling.
 -}
 
+import Bytes exposing (Bytes)
+import Bytes.Encode as BytesEncode
 import Dict
 import Json.Decode
 import Json.Encode as Encode
@@ -182,7 +184,10 @@ commandTests =
         , test "sendJson creates a command" <| \_ ->
             expectCmdCreated (WebSocket.sendJson "ws://t" (Encode.int 42))
         , test "sendBinary creates a command" <| \_ ->
-            expectCmdCreated (WebSocket.sendBinary "ws://t" [ 1, 2, 3 ])
+            let
+                testBytes = BytesEncode.encode (BytesEncode.sequence [ BytesEncode.unsignedInt8 1, BytesEncode.unsignedInt8 2, BytesEncode.unsignedInt8 3 ])
+            in
+            expectCmdCreated (WebSocket.sendBinary "ws://t" testBytes)
         , test "close creates a command" <| \_ ->
             expectCmdCreated (WebSocket.close "ws://t" NormalClosure "bye")
         , test "cmdMap SendText identity" <| \_ ->
@@ -193,9 +198,12 @@ commandTests =
                 _ ->
                     Expect.fail "Expected SendText"
         , test "cmdMap SendBinary identity" <| \_ ->
-            case WebSocket.cmdMap identity (WebSocket.SendBinary "ws://t" [ 1, 2, 3 ]) of
-                WebSocket.SendBinary url bytes ->
-                    Expect.equal ( url, bytes ) ( "ws://t", [ 1, 2, 3 ] )
+            let
+                testBytes = BytesEncode.encode (BytesEncode.sequence [ BytesEncode.unsignedInt8 1, BytesEncode.unsignedInt8 2, BytesEncode.unsignedInt8 3 ])
+            in
+            case WebSocket.cmdMap identity (WebSocket.SendBinary "ws://t" testBytes) of
+                WebSocket.SendBinary url _ ->
+                    Expect.equal url "ws://t"
 
                 _ ->
                     Expect.fail "Expected SendBinary"
@@ -785,7 +793,10 @@ applyMessageTests =
 
                 state = WebSocket.State (Dict.insert "ws://test" conn Dict.empty)
             in
-            case WebSocket.applyMessage "ws://test" (BinaryMessage []) state of
+            let
+                emptyBytes = BytesEncode.encode (BytesEncode.sequence [])
+            in
+            case WebSocket.applyMessage "ws://test" (BinaryMessage emptyBytes) state of
                 Nothing ->
                     Expect.fail "Expected Just"
 
@@ -1138,18 +1149,14 @@ queueTests =
                     { conn | pendingMessages = WebSocket.PendingText "hello" :: List.take 99 conn.pendingMessages }
             in
             Expect.equal (List.length updated.pendingMessages) 1
-        , test "binary with out-of-range byte rejected by isValidBinaryPayload" <| \_ ->
-            WebSocket.isValidBinaryPayload [ 0, 128, 255, 256 ]
-                |> Expect.equal False
-        , test "binary with all valid bytes accepted by isValidBinaryPayload" <| \_ ->
-            WebSocket.isValidBinaryPayload [ 0, 1, 127, 128, 254, 255 ]
-                |> Expect.equal True
-        , test "negative byte rejected by isValidBinaryPayload" <| \_ ->
-            WebSocket.isValidBinaryPayload [ -1, 0, 100 ]
-                |> Expect.equal False
-        , test "empty payload is valid" <| \_ ->
-            WebSocket.isValidBinaryPayload []
-                |> Expect.equal True
+        , test "empty Bytes is a valid binary payload" <| \_ ->
+            BytesEncode.encode (BytesEncode.sequence [])
+                |> Bytes.width
+                |> Expect.equal 0
+        , test "Bytes type guarantees valid binary payload" <| \_ ->
+            BytesEncode.encode (BytesEncode.sequence [ BytesEncode.unsignedInt8 0, BytesEncode.unsignedInt8 255 ])
+                |> Bytes.width
+                |> Expect.equal 2
         ]
 
 

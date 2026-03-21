@@ -1,6 +1,7 @@
 module Test.Connection exposing (main, tests)
 
 import Basics exposing (..)
+import Bytes.Encode as Encode
 import Expect
 import Json.Decode
 import Test exposing (..)
@@ -165,7 +166,7 @@ messageTests =
                             Connection.TextMessage _ ->
                                 False
                 in
-                isBinary (Connection.BinaryMessage [])
+                isBinary (Connection.BinaryMessage (Encode.encode (Encode.sequence [])))
                     |> Expect.equal True
         ]
 
@@ -187,7 +188,7 @@ decodeTests =
                         Expect.fail "Expected Err"
         , test "binary message error" <|
             \() ->
-                case Connection.decodeTextMessage Json.Decode.string (Connection.BinaryMessage []) of
+                case Connection.decodeTextMessage Json.Decode.string (Connection.BinaryMessage (Encode.encode (Encode.sequence []))) of
                     Err _ ->
                         Expect.pass
 

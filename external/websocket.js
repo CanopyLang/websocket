@@ -75,11 +75,10 @@ var connect = F4(function(url, protocols, sendToSelf, connectionTimeoutMs) {
 					));
 				} else {
 					// event.data is an ArrayBuffer (ws.binaryType === 'arraybuffer').
-					// Convert to a plain Array so Json.Decode.list passes Array.isArray().
-					// new Uint8Array produces a TypedArray which fails that check.
-					var bytes = Array.from(new Uint8Array(event.data));
+					// Wrap in a DataView — the runtime representation of the Bytes type.
+					var dv = new DataView(event.data);
 					_Scheduler_rawSpawn(sendToSelf(
-						_Json_wrap({ $: 'Message', a: { $: 'BinaryMessage', a: bytes } })
+						_Json_wrap({ $: 'Message', a: { $: 'BinaryMessage', a: dv } })
 					));
 				}
 			};
@@ -137,33 +136,23 @@ var sendText = F2(function(handle, message) {
 
 
 /**
- * Send a binary message (list of byte values) on an open connection.
+ * Send a binary message (Bytes) on an open connection.
  *
- * All byte values must be in [0, 255]. If any value is out of range the
- * entire message is dropped silently — `new Uint8Array` would otherwise
- * truncate out-of-range values (e.g. 256 → 0), causing silent corruption.
+ * `bytes` is a DataView (the runtime representation of the Bytes type).
+ * Bytes.buffer extracts the underlying ArrayBuffer for ws.send().
+ * No per-byte validation is needed — the Bytes type guarantees validity.
  *
- * @canopy-type a -> List Int -> Task Never ()
+ * @canopy-type a -> Bytes -> Task Never ()
  * @name sendBinary
  */
-var sendBinary = F2(function(handle, byteList) {
+var sendBinary = F2(function(handle, bytes) {
 	return _Scheduler_binding(function(callback) {
 		try {
 			if (handle && handle.ws && handle.ws.readyState === 1) {
-				var arr = [];
-				var list = byteList;
-				while (list.b) { arr.push(list.a); list = list.b; }
-				// Validate byte range before sending to prevent silent truncation.
-				for (var i = 0; i < arr.length; i++) {
-					if (arr[i] < 0 || arr[i] > 255) {
-						callback(_Scheduler_succeed(_Utils_Tuple0));
-						return;
-					}
-				}
-				handle.ws.send(new Uint8Array(arr).buffer);
+				handle.ws.send(bytes.buffer);
 			}
 		} catch (e) {
-			// Silently ignore send errors — surface through sendResult if needed
+			// Silently ignore send errors
 		}
 		callback(_Scheduler_succeed(_Utils_Tuple0));
 	});
@@ -396,6 +385,20 @@ var randomFloat = function(_unit) {
 		callback(_Scheduler_succeed(Math.random()));
 	});
 };
+
+
+/**
+ * Coerce a Json.Decode.Value to Bytes.
+ *
+ * At runtime, Bytes is a DataView. When a DataView is stored in the
+ * self-message envelope and decoded with Json.Decode.value, the result
+ * is the same DataView object. This function makes the type explicit
+ * for Canopy's type checker without any runtime conversion.
+ *
+ * @canopy-type Json.Decode.Value -> Bytes
+ * @name valueToBytes
+ */
+var valueToBytes = function(v) { return v; };
 
 
 /**

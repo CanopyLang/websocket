@@ -28,7 +28,6 @@ effect module WebSocket where { command = MyCmd, subscription = MySub } exposing
     , applyConnectError
     , finishOpen
     , collectSubs
-    , isValidBinaryPayload
     )
 
 
@@ -77,6 +76,7 @@ browser with no error message surfaced to Canopy.
 
 foreign import javascript "external/websocket.js" as WebSocketFFI
 
+import Bytes exposing (Bytes)
 import Dict exposing (Dict)
 import Json.Decode
 import Json.Encode
@@ -123,13 +123,13 @@ sendJson url value =
     command (SendText url (Json.Encode.encode 0 value))
 
 
-{-| Send a binary message as a list of byte values (0–255).
+{-| Send a binary message.
 
 If the connection is in the `Reconnecting` state, the message is queued
 and sent once the connection reopens. Messages sent while `Connecting` or
 `Disconnected` are dropped.
 -}
-sendBinary : String -> List Int -> Cmd msg
+sendBinary : String -> Bytes -> Cmd msg
 sendBinary url bytes =
     command (SendBinary url bytes)
 
@@ -154,7 +154,7 @@ type MySub msg
 
 type MyCmd msg
     = SendText String String
-    | SendBinary String (List Int)
+    | SendBinary String Bytes
     | Close String Int String
 
 
@@ -184,7 +184,7 @@ cmdMap func cmd =
 -- and binary messages to be buffered and flushed once the connection reopens.
 type PendingMsg
     = PendingText String
-    | PendingBinary (List Int)
+    | PendingBinary Bytes
 
 
 type alias State msg =
@@ -482,8 +482,8 @@ decodeMessageType msgType =
                 |> Json.Decode.map TextMessage
 
         "BinaryMessage" ->
-            Json.Decode.field "a" (Json.Decode.list Json.Decode.int)
-                |> Json.Decode.map BinaryMessage
+            Json.Decode.field "a" Json.Decode.value
+                |> Json.Decode.map (\v -> BinaryMessage (WebSocketFFI.valueToBytes v))
 
         _ ->
             Json.Decode.fail ("Unknown message type: " ++ msgType)
@@ -571,20 +571,10 @@ processOneCommand router cmd state =
                                 |> Task.andThen (\_ -> Task.succeed state)
 
                         Status.Connecting ->
-                            -- Validate bytes before queuing — out-of-range values would be
-                            -- silently truncated by Uint8Array, causing data corruption.
-                            if isValidBinaryPayload bytes then
-                                enqueueOrOverflow router url conn (PendingBinary bytes) state
-
-                            else
-                                Task.succeed state
+                            enqueueOrOverflow router url conn (PendingBinary bytes) state
 
                         Status.Reconnecting _ _ _ ->
-                            if isValidBinaryPayload bytes then
-                                enqueueOrOverflow router url conn (PendingBinary bytes) state
-
-                            else
-                                Task.succeed state
+                            enqueueOrOverflow router url conn (PendingBinary bytes) state
 
                         _ ->
                             Task.succeed state
@@ -782,17 +772,6 @@ enqueueOrOverflow router url conn pending state =
 
     else
         Task.succeed updatedState
-
-
-{-| Validate that all bytes in a binary payload are in the range [0, 255].
-
-`new Uint8Array` silently truncates out-of-range values (e.g. 256 → 0),
-which would cause silent data corruption. Messages that fail this check
-are dropped entirely before queuing or sending.
--}
-isValidBinaryPayload : List Int -> Bool
-isValidBinaryPayload bytes =
-    List.all (\b -> b >= 0 && b <= 255) bytes
 
 
 {-| Compute the app message for a WebSocket message event.

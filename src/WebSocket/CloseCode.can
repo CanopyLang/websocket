@@ -45,7 +45,6 @@ type CloseCode
     | GoingAway
     | ProtocolError
     | UnsupportedData
-    | NoStatusReceived
     | AbnormalClosure
     | InvalidPayload
     | PolicyViolation
@@ -83,9 +82,6 @@ fromInt code =
 
         1003 ->
             UnsupportedData
-
-        1005 ->
-            NoStatusReceived
 
         1006 ->
             AbnormalClosure
@@ -141,9 +137,6 @@ toInt code =
 
         UnsupportedData ->
             1003
-
-        NoStatusReceived ->
-            1005
 
         AbnormalClosure ->
             1006
@@ -252,9 +245,6 @@ toString code =
 
         UnsupportedData ->
             "Unsupported Data (1003)"
-
-        NoStatusReceived ->
-            "No Status Received (1005)"
 
         AbnormalClosure ->
             "Abnormal Closure (1006)"

@@ -1,6 +1,7 @@
 module Test.WebSocket exposing (main, tests)
 
 import Basics exposing (..)
+import Bytes.Encode as Encode
 import Expect
 import Test exposing (..)
 import WebSocket
@@ -34,9 +35,12 @@ cmdMapTests =
                         Expect.fail "Expected SendText"
         , test "preserves SendBinary" <|
             \() ->
-                case WebSocket.cmdMap String.toUpper (WebSocket.SendBinary "ws://t" [ 1, 2 ]) of
-                    WebSocket.SendBinary url bytes ->
-                        Expect.equal ( "ws://t", [ 1, 2 ] ) ( url, bytes )
+                let
+                    testBytes = Encode.encode (Encode.sequence [ Encode.unsignedInt8 1, Encode.unsignedInt8 2 ])
+                in
+                case WebSocket.cmdMap String.toUpper (WebSocket.SendBinary "ws://t" testBytes) of
+                    WebSocket.SendBinary url _ ->
+                        Expect.equal url "ws://t"
 
                     _ ->
                         Expect.fail "Expected SendBinary"
@@ -81,7 +85,9 @@ helperTests =
 
                             Connection.BinaryMessage _ ->
                                 "bin"
+
+                    emptyBytes = Encode.encode (Encode.sequence [])
                 in
-                WebSocket.toMessageMsg handler (Connection.BinaryMessage [])
+                WebSocket.toMessageMsg handler (Connection.BinaryMessage emptyBytes)
                     |> Expect.equal "bin"
         ]
