@@ -63,8 +63,9 @@ var connect = F4(function(url, protocols, sendToSelf, connectionTimeoutMs) {
 					delete handle.timers.connectTimeout;
 				}
 				var protocol = ws.protocol || '';
+				var extensions = ws.extensions || '';
 				_Scheduler_rawSpawn(sendToSelf(
-					_Json_wrap({ $: 'Open', a: protocol })
+					_Json_wrap({ $: 'Open', a: protocol, b: extensions })
 				));
 			};
 

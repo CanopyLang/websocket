@@ -24,6 +24,7 @@ tests =
         , messageTests
         , decodeTests
         , maxAttemptsTests
+        , queueConfigTests
         ]
 
 
@@ -227,5 +228,39 @@ maxAttemptsTests =
                         }
                 in
                 Connection.shouldReconnect (ReconnectWithBackoff backoff) AbnormalClosure 2
+                    |> Expect.equal True
+        ]
+
+
+queueConfigTests : Test
+queueConfigTests =
+    describe "QueueConfig"
+        [ test "defaultQueue capacity is 100" <|
+            \() -> Connection.defaultQueue.capacity |> Expect.equal 100
+        , test "defaultQueue strategy is DropOldest" <|
+            \() -> Connection.defaultQueue.strategy |> Expect.equal Connection.DropOldest
+        , test "custom capacity" <|
+            \() ->
+                let
+                    cfg = { capacity = 50, strategy = Connection.DropNewest }
+                in
+                cfg.capacity |> Expect.equal 50
+        , test "DropAll strategy" <|
+            \() ->
+                let
+                    cfg = { capacity = 10, strategy = Connection.DropAll }
+                in
+                cfg.strategy |> Expect.equal Connection.DropAll
+        , test "shouldReconnect Unauthorized returns False" <|
+            \() ->
+                Connection.shouldReconnect (ReconnectWithBackoff Connection.defaultBackoff) Unauthorized 0
+                    |> Expect.equal False
+        , test "shouldReconnect Forbidden returns False" <|
+            \() ->
+                Connection.shouldReconnect (ReconnectWithBackoff Connection.defaultBackoff) Forbidden 0
+                    |> Expect.equal False
+        , test "shouldReconnect Timeout returns True" <|
+            \() ->
+                Connection.shouldReconnect (ReconnectWithBackoff Connection.defaultBackoff) Timeout 0
                     |> Expect.equal True
         ]

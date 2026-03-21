@@ -4,8 +4,11 @@ module WebSocket.Connection exposing
     , ReconnectPolicy(..)
     , BackoffConfig
     , Heartbeat
+    , QueueOverflowStrategy(..)
+    , QueueConfig
     , defaultBackoff
     , defaultHeartbeat
+    , defaultQueue
     , nextDelay
     , shouldReconnect
     , decodeTextMessage
@@ -21,12 +24,12 @@ and heartbeat (keep-alive) settings.
 
 # Configuration
 
-@docs Config, ReconnectPolicy, BackoffConfig, Heartbeat
+@docs Config, ReconnectPolicy, BackoffConfig, Heartbeat, QueueOverflowStrategy, QueueConfig
 
 
 # Defaults
 
-@docs defaultBackoff, defaultHeartbeat
+@docs defaultBackoff, defaultHeartbeat, defaultQueue
 
 
 # Helpers
@@ -46,6 +49,26 @@ import WebSocket.Status exposing (Status)
 -- TYPES
 
 
+{-| Strategy applied when the pending message queue reaches its capacity.
+-}
+type QueueOverflowStrategy
+    = DropOldest
+      -- ^ Prepend new message, discard the oldest. Queue always holds most recent messages.
+    | DropNewest
+      -- ^ Reject the incoming message. Existing queue preserved intact.
+    | DropAll
+      -- ^ Clear the entire backlog and enqueue only the new message.
+      --   Use when stale events are worthless and only the freshest state matters.
+
+
+{-| Configuration for the pending message buffer held during reconnection.
+-}
+type alias QueueConfig =
+    { capacity : Int
+    , strategy : QueueOverflowStrategy
+    }
+
+
 {-| Configuration for a WebSocket connection.
 
 The `url` field is also used as the connection identifier.
@@ -61,6 +84,7 @@ type alias Config msg =
     , reconnect : ReconnectPolicy
     , heartbeat : Maybe Heartbeat
     , connectionTimeout : Maybe Float
+    , queue : QueueConfig
     , onStatus : Status -> msg
     , onMessage : MessageEvent -> msg
     }
@@ -166,6 +190,17 @@ defaultHeartbeat =
     , expectPong = False
     , pongMessage = "pong"
     , pongTimeout = 5000
+    }
+
+
+{-| Default queue configuration. Preserves existing behaviour.
+
+    { capacity = 100, strategy = DropOldest }
+-}
+defaultQueue : QueueConfig
+defaultQueue =
+    { capacity = 100
+    , strategy = DropOldest
     }
 
 

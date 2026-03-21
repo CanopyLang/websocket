@@ -1,5 +1,6 @@
 module WebSocket.Status exposing
     ( Status(..)
+    , ReconnectingInfo
     , isConnected
     , isConnecting
     , isTerminal
@@ -15,7 +16,7 @@ the browser's native readyState (0-3).
 
 # Types
 
-@docs Status
+@docs Status, ReconnectingInfo
 
 
 # Queries
@@ -37,25 +38,39 @@ import WebSocket.CloseCode as CloseCode exposing (CloseCode)
 -- TYPES
 
 
+{-| State carried during a reconnection attempt.
+
+- `attempt` — current attempt number (1-based)
+- `nextRetryMs` — milliseconds until the reconnect fires
+- `disconnectedAt` — POSIX milliseconds at time of disconnect, for "reconnecting
+  for Xs" UI displays
+-}
+type alias ReconnectingInfo =
+    { attempt : Int
+    , nextRetryMs : Float
+    , disconnectedAt : Int
+    }
+
+
 {-| Connection lifecycle status.
 
 Follows the WebSocket readyState values but adds states for
 reconnection tracking.
 
 - `Connecting` - Initial connection attempt in progress
-- `Connected` - Connection is open. String is the negotiated sub-protocol (empty if none)
+- `Connected` - Connection is open. First String is the negotiated sub-protocol (empty if none), second String is the negotiated extensions (empty if none)
 - `Disconnecting` - Close handshake in progress
 - `Disconnected` - Connection is closed. Carries close code and reason string
-- `Reconnecting` - Reconnection in progress. Int is attempt number, Float is next retry delay in ms, second Int is POSIX ms at disconnect (for "reconnecting for Xs" UI)
+- `Reconnecting` - Reconnection in progress. Carries a `ReconnectingInfo` record
 - `ReconnectFailed` - All reconnection attempts exhausted
-- `QueueOverflow` - A queued message was dropped because the pending queue reached its 100-message cap. Use this to implement backpressure in the UI.
+- `QueueOverflow` - A queued message was dropped because the pending queue reached its cap. Use this to implement backpressure in the UI.
 -}
 type Status
     = Connecting
-    | Connected String
+    | Connected String String
     | Disconnecting
     | Disconnected CloseCode String
-    | Reconnecting Int Float Int
+    | Reconnecting ReconnectingInfo
     | ReconnectFailed
     | QueueOverflow
 
@@ -69,7 +84,7 @@ type Status
 isConnected : Status -> Bool
 isConnected status =
     case status of
-        Connected _ ->
+        Connected _ _ ->
             True
 
         _ ->
@@ -86,7 +101,7 @@ isConnecting status =
         Connecting ->
             True
 
-        Reconnecting _ _ _ ->
+        Reconnecting _ ->
             True
 
         _ ->
@@ -123,12 +138,20 @@ toString status =
         Connecting ->
             "Connecting"
 
-        Connected protocol ->
-            if String.isEmpty protocol then
-                "Connected"
+        Connected protocol extensions ->
+            let
+                base =
+                    if String.isEmpty protocol then
+                        "Connected"
+
+                    else
+                        "Connected (protocol: " ++ protocol ++ ")"
+            in
+            if String.isEmpty extensions then
+                base
 
             else
-                "Connected (protocol: " ++ protocol ++ ")"
+                base ++ " (extensions: " ++ extensions ++ ")"
 
         Disconnecting ->
             "Disconnecting"
@@ -144,11 +167,11 @@ toString status =
             else
                 base ++ " - " ++ reason
 
-        Reconnecting attempt delay _ ->
+        Reconnecting info ->
             "Reconnecting (attempt "
-                ++ String.fromInt attempt
+                ++ String.fromInt info.attempt
                 ++ ", next retry in "
-                ++ String.fromFloat delay
+                ++ String.fromFloat info.nextRetryMs
                 ++ "ms)"
 
         ReconnectFailed ->

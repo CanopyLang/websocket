@@ -52,6 +52,14 @@ cmdMapTests =
 
                     _ ->
                         Expect.fail "Expected Close"
+        , test "preserves ForceReconnect" <|
+            \() ->
+                case WebSocket.cmdMap identity (WebSocket.ForceReconnect "ws://t") of
+                    WebSocket.ForceReconnect url ->
+                        Expect.equal url "ws://t"
+
+                    _ ->
+                        Expect.fail "Expected ForceReconnect"
         ]
 
 

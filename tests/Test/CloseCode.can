@@ -18,6 +18,7 @@ tests =
         , fromIntTests
         , classificationTests
         , toStringTests
+        , ianaTests
         ]
 
 
@@ -28,6 +29,12 @@ toIntTests =
             \() -> CloseCode.toInt NormalClosure |> Expect.equal 1000
         , test "GoingAway" <|
             \() -> CloseCode.toInt GoingAway |> Expect.equal 1001
+        , test "Unauthorized" <|
+            \() -> CloseCode.toInt Unauthorized |> Expect.equal 3000
+        , test "Forbidden" <|
+            \() -> CloseCode.toInt Forbidden |> Expect.equal 3003
+        , test "Timeout" <|
+            \() -> CloseCode.toInt Timeout |> Expect.equal 3008
         , test "ProtocolError" <|
             \() -> CloseCode.toInt ProtocolError |> Expect.equal 1002
         , test "UnsupportedData" <|
@@ -90,8 +97,14 @@ fromIntTests =
             \() -> CloseCode.fromInt 1014 |> Expect.equal BadGateway
         , test "1015" <|
             \() -> CloseCode.fromInt 1015 |> Expect.equal TlsHandshakeFailed
-        , test "3000 custom" <|
-            \() -> CloseCode.fromInt 3000 |> Expect.equal (Custom 3000)
+        , test "3000 Unauthorized" <|
+            \() -> CloseCode.fromInt 3000 |> Expect.equal Unauthorized
+        , test "3003 Forbidden" <|
+            \() -> CloseCode.fromInt 3003 |> Expect.equal Forbidden
+        , test "3008 Timeout" <|
+            \() -> CloseCode.fromInt 3008 |> Expect.equal Timeout
+        , test "3001 still Custom" <|
+            \() -> CloseCode.fromInt 3001 |> Expect.equal (Custom 3001)
         , test "4999 custom" <|
             \() -> CloseCode.fromInt 4999 |> Expect.equal (Custom 4999)
         , test "0 invalid" <|
@@ -102,6 +115,12 @@ fromIntTests =
             \() -> CloseCode.fromInt (CloseCode.toInt NormalClosure) |> Expect.equal NormalClosure
         , test "roundtrip Custom" <|
             \() -> CloseCode.fromInt (CloseCode.toInt (Custom 3500)) |> Expect.equal (Custom 3500)
+        , test "roundtrip Unauthorized" <|
+            \() -> CloseCode.fromInt (CloseCode.toInt Unauthorized) |> Expect.equal Unauthorized
+        , test "roundtrip Forbidden" <|
+            \() -> CloseCode.fromInt (CloseCode.toInt Forbidden) |> Expect.equal Forbidden
+        , test "roundtrip Timeout" <|
+            \() -> CloseCode.fromInt (CloseCode.toInt Timeout) |> Expect.equal Timeout
         ]
 
 
@@ -146,4 +165,28 @@ toStringTests =
             \() -> CloseCode.toString (Custom 4000) |> Expect.equal "Custom (4000)"
         , test "TLS" <|
             \() -> CloseCode.toString TlsHandshakeFailed |> Expect.equal "TLS Handshake Failed (1015)"
+        , test "Unauthorized" <|
+            \() -> CloseCode.toString Unauthorized |> Expect.equal "Unauthorized (3000)"
+        , test "Forbidden" <|
+            \() -> CloseCode.toString Forbidden |> Expect.equal "Forbidden (3003)"
+        , test "Timeout" <|
+            \() -> CloseCode.toString Timeout |> Expect.equal "Timeout (3008)"
+        ]
+
+
+ianaTests : Test
+ianaTests =
+    describe "IANA registered codes"
+        [ test "Unauthorized isRecoverable False" <|
+            \() -> CloseCode.isRecoverable Unauthorized |> Expect.equal False
+        , test "Forbidden isRecoverable False" <|
+            \() -> CloseCode.isRecoverable Forbidden |> Expect.equal False
+        , test "Timeout isRecoverable True" <|
+            \() -> CloseCode.isRecoverable Timeout |> Expect.equal True
+        , test "Unauthorized isError True" <|
+            \() -> CloseCode.isError Unauthorized |> Expect.equal True
+        , test "Forbidden isError True" <|
+            \() -> CloseCode.isError Forbidden |> Expect.equal True
+        , test "Timeout isError True" <|
+            \() -> CloseCode.isError Timeout |> Expect.equal True
         ]

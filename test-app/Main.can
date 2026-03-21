@@ -120,6 +120,7 @@ subscriptions model =
             , reconnect = ReconnectWithBackoff backoff
             , heartbeat = Just heartbeat
             , connectionTimeout = Nothing
+            , queue = Connection.defaultQueue
             , onStatus = WsStatus
             , onMessage = WsMessage
             }
@@ -132,6 +133,7 @@ subscriptions model =
                 , reconnect = ReconnectWithBackoff backoff
                 , heartbeat = Just heartbeat
                 , connectionTimeout = Nothing
+                , queue = Connection.defaultQueue
                 , onStatus = WsStatus
                 , onMessage = WsMessage
                 }
@@ -141,6 +143,7 @@ subscriptions model =
                 , reconnect = NoReconnect
                 , heartbeat = Nothing
                 , connectionTimeout = Nothing
+                , queue = Connection.defaultQueue
                 , onStatus = WsStatus2
                 , onMessage = WsMessage2
                 }

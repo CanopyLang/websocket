@@ -55,6 +55,9 @@ type CloseCode
     | TryAgainLater
     | BadGateway
     | TlsHandshakeFailed
+    | Unauthorized
+    | Forbidden
+    | Timeout
     | Custom Int
 
 
@@ -113,6 +116,15 @@ fromInt code =
         1015 ->
             TlsHandshakeFailed
 
+        3000 ->
+            Unauthorized
+
+        3003 ->
+            Forbidden
+
+        3008 ->
+            Timeout
+
         _ ->
             if code >= 3000 && code <= 4999 then
                 Custom code
@@ -168,6 +180,15 @@ toInt code =
         TlsHandshakeFailed ->
             1015
 
+        Unauthorized ->
+            3000
+
+        Forbidden ->
+            3003
+
+        Timeout ->
+            3008
+
         Custom n ->
             n
 
@@ -220,6 +241,15 @@ isRecoverable code =
             True
 
         BadGateway ->
+            True
+
+        Unauthorized ->
+            False
+
+        Forbidden ->
+            False
+
+        Timeout ->
             True
 
         Custom _ ->
@@ -275,6 +305,15 @@ toString code =
 
         TlsHandshakeFailed ->
             "TLS Handshake Failed (1015)"
+
+        Unauthorized ->
+            "Unauthorized (3000)"
+
+        Forbidden ->
+            "Forbidden (3003)"
+
+        Timeout ->
+            "Timeout (3008)"
 
         Custom n ->
             "Custom (" ++ String.fromInt n ++ ")"
