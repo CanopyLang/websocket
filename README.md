@@ -123,6 +123,38 @@ heartbeat =
 
 Set `expectPong = True` and configure `pongMessage` to match your server's reply. The connection will close and reconnect if no matching pong is received within `pongTimeout` milliseconds.
 
+## Limitations
+
+### One subscription per URL
+
+`listen` calls sharing the same URL share one underlying WebSocket connection. Only the callbacks registered by the most recent `listen` call for that URL are active. If two components both subscribe to the same URL, the first component's `onMessage` and `onStatus` callbacks are silently replaced by the second. Avoid concurrent subscriptions to the same URL from separate components; instead, centralize that subscription and distribute messages from your model.
+
+### Message queuing
+
+Messages sent while the connection is in `Connecting` or `Reconnecting` states are held in an outbound queue. The queue has configurable capacity and an overflow strategy:
+
+- `DropOldest` — discard the oldest queued message to make room for the new one
+- `DropNewest` — discard the incoming message; the queue is unchanged
+- `DropAll` — clear the entire queue and discard the incoming message
+
+In `Disconnected`, `ReconnectFailed`, and `Disconnecting` states, messages are dropped immediately without queuing. There is no delivery guarantee across connection loss.
+
+### Heartbeat pong matching
+
+When `expectPong = True`, the runtime compares each incoming message against the configured `pongMessage` string using exact equality. A partial match, a message with extra whitespace, or any other deviation does not reset the pong timer. If your server wraps the pong in a JSON envelope, disable `expectPong` and handle liveness detection in application logic instead.
+
+### Mixed-content blocking
+
+Browsers block `ws://` connections initiated from an HTTPS page under the mixed-content policy. The connection attempt fails immediately, and the browser does not surface a meaningful error event — Canopy receives a generic close event with no actionable close code. Always use `wss://` in production. When testing locally over HTTP, `ws://` is permitted.
+
+### Binary frame typing
+
+Binary frames are delivered as `BinaryMessage (List Int)`, where each `Int` is a byte value in the range 0–255. The browser's WebSocket API presents binary data as either a `Blob` or an `ArrayBuffer` depending on `binaryType`, but Canopy normalises both to `List Int`. There is no way to distinguish the original subtype at the Canopy level.
+
+### No backpressure
+
+The browser's WebSocket send buffer is unbounded from Canopy's perspective. The queue configuration described above applies only to messages waiting for the connection to open — it does not throttle data already handed to the browser. If you send faster than the network can drain, the browser-side buffer will grow without bound. Rate-limit or batch high-frequency sends in application code.
+
 ## License
 
 BSD-3-Clause
